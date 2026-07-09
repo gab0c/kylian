@@ -1,0 +1,7 @@
+/backend/target/
+/.DS_Store
+/.env
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.tmp

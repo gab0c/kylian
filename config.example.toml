@@ -1,0 +1,32 @@
+[server]
+host = "127.0.0.1"
+port = 8787
+max_upload_bytes = 26214400
+max_audio_duration_seconds = 600
+max_concurrent_jobs = 1
+
+[audio]
+ffmpeg_binary_path = "ffmpeg"
+processing_timeout_seconds = 90
+
+[transcription]
+engine = "whisper_cpp"
+binary_path = "whisper-cli"
+model_path = "/path/to/ggml-base.en.bin"
+default_language = "en"
+timeout_seconds = 300
+
+[rewrite]
+enabled = true
+provider = "ollama"
+base_url = "http://127.0.0.1:11434"
+model = "llama3.1:8b"
+timeout_seconds = 60
+
+[history]
+enabled = true
+database_path = "~/.local/share/local-dictation/history.sqlite3"
+
+[logging]
+level = "info"
+log_transcripts = false
