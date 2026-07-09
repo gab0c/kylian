@@ -190,6 +190,21 @@ curl \
   http://127.0.0.1:8787/v1/dictate
 ```
 
+## macOS test frontend
+
+A basic SwiftUI test client lives in `frontend/macos`. It is intended for local backend testing only: record audio or choose an audio file, select a profile, toggle rewrite, and submit to `/v1/dictate`.
+
+Run the backend first, then in another terminal:
+
+```bash
+cd frontend/macos
+swift run
+```
+
+The app defaults to `http://127.0.0.1:8787`.
+If it does not appear in front, check the Dock for `LocalDictationTester`; terminal-launched macOS apps can briefly start behind the active terminal window.
+The first use of `Record` should trigger macOS microphone permission. If access was denied, enable microphone access for the launched app or terminal in System Settings, then restart it.
+
 ## Supported audio uploads
 
 Declared content types accepted:
