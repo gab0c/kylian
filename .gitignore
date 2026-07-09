@@ -1,4 +1,5 @@
 /backend/target/
+/.local-dictation/
 /.DS_Store
 /.env
 *.sqlite3

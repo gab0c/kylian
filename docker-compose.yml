@@ -1,0 +1,19 @@
+services:
+  backend:
+    build:
+      context: .
+      args:
+        WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
+        WHISPER_CPP_REF: ${WHISPER_CPP_REF:-master}
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      LOCAL_DICTATION_HOST: "0.0.0.0"
+      LOCAL_DICTATION_PORT: "8787"
+      LOCAL_DICTATION_REWRITE_ENABLED: "false"
+      LOCAL_DICTATION_DATABASE_PATH: "/data/history.sqlite3"
+    volumes:
+      - local-dictation-data:/data
+
+volumes:
+  local-dictation-data:
