@@ -16,6 +16,8 @@ final class AppViewModel: ObservableObject {
     @Published var rewrite = false
     @Published var selectedAudioURL: URL?
     @Published var dictateResponse: DictateResponse?
+    @Published var historyItems: [HistorySummary] = []
+    @Published var selectedHistory: HistoryDetail?
     @Published var errorMessage: String?
     @Published var isWorking = false
     @Published var isRecording = false
@@ -37,6 +39,42 @@ final class AppViewModel: ObservableObject {
             profiles = response.profiles
             if !profiles.contains(where: { $0.id == selectedProfile }) {
                 selectedProfile = response.defaultProfile
+            }
+        }
+    }
+
+    func refreshHistory() async {
+        await perform {
+            let response = try await api().history()
+            historyItems = response.items
+            if let selectedHistory, !historyItems.contains(where: { $0.id == selectedHistory.id }) {
+                self.selectedHistory = nil
+            }
+        }
+    }
+
+    func loadHistoryDetail(id: UUID) async {
+        await perform {
+            selectedHistory = try await api().historyDetail(id: id)
+        }
+    }
+
+    func toggleHistoryDetail(id: UUID) async {
+        if selectedHistory?.id == id {
+            selectedHistory = nil
+            errorMessage = nil
+            return
+        }
+
+        await loadHistoryDetail(id: id)
+    }
+
+    func deleteHistory(id: UUID) async {
+        await perform {
+            try await api().deleteHistory(id: id)
+            historyItems.removeAll { $0.id == id }
+            if selectedHistory?.id == id {
+                selectedHistory = nil
             }
         }
     }
@@ -102,6 +140,8 @@ final class AppViewModel: ObservableObject {
                 language: language,
                 rewrite: rewrite
             )
+            let response = try await api().history()
+            historyItems = response.items
         }
     }
 

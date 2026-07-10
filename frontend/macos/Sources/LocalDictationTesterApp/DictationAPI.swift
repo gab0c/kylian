@@ -15,6 +15,35 @@ struct DictationAPI {
         return try JSONDecoder().decode(ProfilesResponse.self, from: data)
     }
 
+    func history(limit: UInt32 = 25, offset: UInt32 = 0) async throws -> HistoryListResponse {
+        var components = URLComponents(url: endpoint("/v1/history"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "limit", value: "\(limit)"),
+            URLQueryItem(name: "offset", value: "\(offset)")
+        ]
+        guard let url = components?.url else {
+            throw DictationClientError.invalidBaseURL
+        }
+
+        let (data, response) = try await URLSession.shared.data(from: url)
+        try validate(response: response, data: data)
+        return try JSONDecoder().decode(HistoryListResponse.self, from: data)
+    }
+
+    func historyDetail(id: UUID) async throws -> HistoryDetail {
+        let (data, response) = try await URLSession.shared.data(from: endpoint("/v1/history/\(id.uuidString)"))
+        try validate(response: response, data: data)
+        return try JSONDecoder().decode(HistoryDetail.self, from: data)
+    }
+
+    func deleteHistory(id: UUID) async throws {
+        var request = URLRequest(url: endpoint("/v1/history/\(id.uuidString)"))
+        request.httpMethod = "DELETE"
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validate(response: response, data: data)
+    }
+
     func dictate(
         audioURL: URL,
         profile: String,

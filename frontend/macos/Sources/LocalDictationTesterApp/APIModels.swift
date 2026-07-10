@@ -29,6 +29,60 @@ struct RewriteProfile: Decodable, Identifiable, Hashable {
     let rewrites: Bool
 }
 
+struct HistoryListResponse: Decodable {
+    let items: [HistorySummary]
+    let limit: UInt32
+    let offset: UInt32
+    let total: UInt64
+}
+
+struct HistorySummary: Decodable, Identifiable, Hashable {
+    let id: UUID
+    let createdAt: String
+    let profile: String
+    let language: String
+    let textPreview: String
+    let timings: Timings
+    let clientMetadata: ClientMetadata?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case createdAt = "created_at"
+        case profile
+        case language
+        case textPreview = "text_preview"
+        case timings
+        case clientMetadata = "client_metadata"
+    }
+}
+
+struct HistoryDetail: Decodable, Identifiable, Hashable {
+    let id: UUID
+    let createdAt: String
+    let profile: String
+    let language: String
+    let rawText: String
+    let finalText: String
+    let timings: Timings
+    let clientMetadata: ClientMetadata?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case createdAt = "created_at"
+        case profile
+        case language
+        case rawText = "raw_text"
+        case finalText = "final_text"
+        case timings
+        case clientMetadata = "client_metadata"
+    }
+}
+
+struct ClientMetadata: Decodable, Hashable {
+    let name: String?
+    let platform: String?
+}
+
 struct DictateResponse: Decodable {
     let id: UUID
     let rawText: String
@@ -47,7 +101,7 @@ struct DictateResponse: Decodable {
     }
 }
 
-struct Timings: Decodable {
+struct Timings: Decodable, Hashable {
     let transcriptionMs: UInt64
     let rewriteMs: UInt64
     let totalMs: UInt64
