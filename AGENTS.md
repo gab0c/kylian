@@ -1,362 +1,340 @@
-AGENTS.md
+# AGENTS.md
 
-Project
+## Project
 
-Build a locally hosted dictation backend for a Wispr Flow–style voice-to-text workflow.
+Build Kylian, a fast, private, local-first dictation product.
 
-For now, focus only on the backend. The first frontend will be macOS, but the backend should be platform-neutral so other clients can be built later.
+Kylian currently consists of:
 
-Goal
+- A platform-neutral Rust backend in `backend/`.
+- A native macOS client in `frontend/macos/`.
 
-Create a local HTTP/WebSocket service that can:
+The backend accepts audio, transcribes it locally, optionally cleans or transforms the transcript with a local LLM, stores local history, and returns structured results. The macOS client owns recording, global shortcuts, native overlays, text insertion, permissions, and other platform-specific behavior.
 
-1. Accept audio from a client.
-2. Transcribe it locally.
-3. Optionally rewrite/clean up the transcription with a local LLM.
-4. Return raw and final text.
-5. Support future clients across macOS, Windows, Linux, mobile, and browser extensions.
+Future clients may target Windows, Linux, mobile platforms, and browser extensions. Preserve clean backend boundaries so those clients do not depend on macOS-specific concepts.
 
-Preferred Stack
+## Current milestone
 
-Use Rust unless there is a strong reason not to.
+The active product milestone is:
 
-Suggested stack:
+- [`docs/milestones/01-standard-dictation.md`](docs/milestones/01-standard-dictation.md)
 
-* Rust
-* Tokio
-* Axum
-* Serde
-* SQLite
-* whisper.cpp integration
-* Ollama integration for text cleanup
-* HTTP API first
-* WebSocket streaming later
+When assigned that milestone, read the entire file before making changes and implement only its stated scope. Its explicit non-goals are binding.
 
-Architecture
+Do not begin a later milestone unless the user explicitly asks for it.
 
-Keep the backend modular.
+## Current repository state
 
+The backend MVP already exists. It includes:
+
+- Axum and Tokio HTTP service.
+- `GET /health`.
+- `POST /v1/dictate`.
+- FFmpeg audio normalization.
+- whisper.cpp CLI transcription.
+- Optional Ollama rewriting.
+- Built-in profiles.
+- SQLite history and history endpoints.
+- TOML configuration with environment overrides.
+- Structured JSON errors.
+- Dependency-injected traits for external components.
+- Backend integration tests.
+
+The macOS client already includes:
+
+- SwiftUI application structure.
+- Microphone recording support.
+- Backend API models and client.
+- Health, profiles, and history integration.
+- An initial control-center interface.
+
+Inspect the implementation before assuming something is missing. Extend existing modules instead of creating parallel replacements.
+
+The working tree may contain user-owned changes, including the rename to Kylian. Preserve unrelated staged, unstaged, and untracked work. Never reset or revert it as part of a milestone.
+
+## Product principles
+
+Prioritize:
+
+- Privacy.
+- Low perceived latency.
+- Reliable recovery when optional processing fails.
+- Local operation.
+- Native platform behavior.
+- Clear API and module boundaries.
+- Future client portability.
+- Simple development and eventual installation.
+
+The core product must not depend on a cloud service.
+
+Default local components are:
+
+- whisper.cpp for speech recognition.
+- Ollama for optional AI cleanup and transformation.
+- SQLite for local history.
+
+Ollama is optional. A successful transcript must not be lost because optional rewriting is disabled or unavailable.
+
+## Architectural boundaries
+
+### Rust backend owns
+
+- HTTP and future streaming APIs.
+- Request validation and response serialization.
+- Audio upload validation and normalization.
+- Transcription engine integration.
+- Rewrite engine integration and shared prompt rules.
+- Profile definitions and persistence.
+- Vocabulary persistence when introduced.
+- Dictation processing history.
+- Configuration and capability reporting.
+- Typed domain and API errors.
+
+The backend must remain platform-neutral. Do not add macOS shortcut, Accessibility, clipboard, active-application, overlay, or permission concepts to Rust processing layers.
+
+### Platform clients own
+
+- Microphone capture.
+- Global shortcut registration.
+- Recording interaction.
+- Native overlays and notifications.
+- Active application and selection handling.
+- Text insertion and clipboard fallback.
+- Platform permissions.
+- Client preferences.
+- Launching or monitoring the backend when a future milestone requires it.
+
+### Shared contract
+
+- Keep public endpoints versioned under `/v1`.
+- Prefer additive API evolution.
+- Use typed request and response models.
+- Use explicit status enums rather than loosely related Boolean flags.
+- Keep backend and client models synchronized.
+- Add forward database migrations for persisted schema changes.
+- Do not silently rewrite old migrations in a way that only works for new databases.
+
+## Local-first and privacy requirements
+
+- Bind the backend to `127.0.0.1` by default.
+- Do not expose it externally unless explicitly configured.
+- Do not require external network services at runtime.
+- Localhost services such as Ollama are permitted.
+- Do not add telemetry.
+- Do not store audio.
+- Use request-scoped temporary files and remove them after success, cancellation, timeout, or failure.
+- Do not log transcript or selected-text contents under normal logging.
+- Treat uploaded audio, multipart fields, profile prompts, configuration, and client metadata as untrusted input.
+- Limit upload size and audio duration.
+- Validate declared file types and decoded audio.
+- Use fixed subprocess arguments; never construct a shell command from user input.
+- Keep secrets and sensitive content out of errors and diagnostics.
+
+## Backend structure
+
+Keep the existing modular layout:
+
+```text
 backend/
   src/
-    main.rs
     api/
-    config/
     audio/
-    transcription/
-    rewrite/
-    profiles/
-    history/
+    config/
     errors/
+    history/
+    profiles/
+    rewrite/
+    transcription/
+    lib.rs
+    main.rs
+```
 
-Core responsibilities:
+Prefer small, focused modules and clear data flow:
 
-API layer:
-- HTTP routes
-- request validation
-- response serialization
-Audio layer:
-- accept uploaded audio
-- validate format
-- normalize/convert when needed
-- prepare input for transcription
-Transcription layer:
-- call whisper.cpp or compatible local ASR engine
-- return raw transcript
-- include timing metadata when available
-Rewrite layer:
-- call Ollama or compatible local LLM
-- apply cleanup/profile prompts
-- return final polished text
-Profiles layer:
-- manage rewrite modes such as default, email, notes, code, casual
-History layer:
-- persist completed dictation jobs locally
-- store metadata, raw text, final text, timestamps
-- do not store audio by default unless explicitly configured
-Config layer:
-- load config from file and environment variables
-- support model paths, Ollama URL, default profile, history settings
+`request -> validation -> audio preparation -> transcription -> optional rewrite -> history -> response`
 
-API Design
+Use traits at external boundaries so tests can replace:
 
-Start with this endpoint:
+- Audio processing.
+- Transcription engines.
+- Rewrite engines.
+- History repositories.
 
-POST /v1/dictate
+Keep subprocess invocation simple and safe. Do not introduce native whisper bindings or a general job system unless the active milestone requires them.
 
-Input:
+## macOS structure
 
-* multipart audio file
-* optional profile
-* optional language
-* optional rewrite boolean
-* optional client metadata
+Keep SwiftUI views focused on presentation.
 
-Output:
+Place operating-system behavior behind focused services or protocols, including:
 
-{
-  "id": "uuid",
-  "raw_text": "transcribed text",
-  "final_text": "cleaned up text",
-  "profile": "default",
-  "language": "en",
-  "timings": {
-    "transcription_ms": 1234,
-    "rewrite_ms": 456,
-    "total_ms": 1690
-  }
-}
+- Shortcuts.
+- Audio capture.
+- Dictation coordination.
+- Floating overlay presentation.
+- Active target capture.
+- Accessibility insertion.
+- Pasteboard management.
+- Preferences.
+- Backend API access.
 
-Also implement:
+Do not turn `ContentView` or a single application view model into the entire product architecture. State transitions and fallback decisions must be testable without interacting with the developer's active desktop.
 
-GET /health
-GET /v1/profiles
-GET /v1/history
-GET /v1/history/:id
-DELETE /v1/history/:id
+Production builds must not expose developer-only recording or diagnostic controls unless an active milestone explicitly requires them.
 
-Add later, not in the first pass:
+## Errors and recovery
 
-WebSocket /v1/stream
+Fatal API errors use the structured envelope:
 
-Local-First Requirements
-
-The backend should work fully locally.
-
-Do not require cloud services.
-
-Default assumptions:
-
-* ASR runs through local whisper.cpp.
-* Rewriting runs through local Ollama.
-* Data is stored locally in SQLite.
-* Audio is not stored by default.
-* No telemetry.
-* No external network calls except localhost services such as Ollama.
-
-Transcription
-
-Prefer a simple integration first.
-
-Acceptable first implementation:
-
-* Save uploaded audio to a temp file.
-* Invoke whisper.cpp CLI as a subprocess.
-* Parse the output.
-* Return plain text.
-
-Do not over-engineer bindings at the start.
-
-Config should support:
-
-[transcription]
-engine = "whisper_cpp"
-binary_path = "/path/to/whisper-cli"
-model_path = "/path/to/model.gguf"
-default_language = "en"
-
-Rewrite / Cleanup
-
-Use Ollama over localhost.
-
-Config:
-
-[rewrite]
-enabled = true
-provider = "ollama"
-base_url = "http://localhost:11434"
-model = "llama3.1:8b"
-
-Default cleanup behavior:
-
-* Fix punctuation.
-* Remove filler words.
-* Preserve meaning.
-* Preserve the speaker’s intent.
-* Do not add facts.
-* Do not make the text overly formal unless the selected profile asks for it.
-
-Example profiles:
-
-default: clean dictation, natural wording
-email: professional, concise email-ready text
-notes: structured bullets when appropriate
-code: preserve technical terms and code-like phrases
-casual: friendly conversational tone
-raw: no rewrite
-
-Error Handling
-
-Use structured errors.
-
-Every API error should return JSON:
-
+```json
 {
   "error": {
     "code": "transcription_failed",
     "message": "Human-readable message"
   }
 }
+```
 
-Important error cases:
+Use stable, machine-readable codes and calm, actionable user messages.
 
-* missing audio
-* unsupported audio format
-* transcription binary missing
-* model file missing
-* transcription timeout
-* Ollama unavailable
-* rewrite model unavailable
-* invalid profile
-* internal error
+Distinguish:
 
-Security
+- Fatal failures that produce no usable transcript.
+- Optional rewrite failures where raw text remains usable.
+- Delivery fallbacks where text is placed on the clipboard.
 
-This is a local backend, but still treat clients as untrusted.
+Do not present a recoverable fallback as a catastrophic error.
 
-Requirements:
+## Configuration
 
-* Bind to 127.0.0.1 by default.
-* Do not expose externally unless explicitly configured.
-* Limit upload size.
-* Validate file types.
-* Use temp files safely.
-* Avoid shell injection when invoking subprocesses.
-* Do not log full transcripts by default unless debug mode is enabled.
-* Do not store audio unless explicitly enabled.
+The default backend configuration path is:
 
-Configuration
-
-Support a config file plus environment overrides.
-
-Suggested config path:
-
+```text
 ~/.config/local-dictation/config.toml
+```
 
-Environment variables should override config where practical.
+Configuration files provide defaults. Environment variables override them where supported.
 
-Examples:
+Preserve support for the existing `LOCAL_DICTATION_*` variables unless an active milestone explicitly migrates them.
 
-LOCAL_DICTATION_PORT
-LOCAL_DICTATION_HOST
-LOCAL_DICTATION_WHISPER_BINARY
-LOCAL_DICTATION_WHISPER_MODEL
-LOCAL_DICTATION_OLLAMA_URL
-LOCAL_DICTATION_OLLAMA_MODEL
+Validate configuration at startup. Loopback-only defaults and local-service restrictions must remain secure.
 
-Database
+## Database
 
-Use SQLite.
+Use SQLite for local history.
 
-Tables:
+Persist text and processing metadata required by the active milestone. Never store uploaded or normalized audio.
 
-dictation_jobs:
-- id
-- created_at
-- profile
-- language
-- raw_text
-- final_text
-- transcription_ms
-- rewrite_ms
-- total_ms
-- client_name
-- client_platform
+For schema changes:
 
-Audio should not be stored in the database.
+- Add a new forward migration.
+- Test a new empty database.
+- Test upgrading the previous schema.
+- Keep reads and writes typed.
+- Preserve history-disabled operation.
 
-Testing
+## Coding standards
 
-Add tests for:
+### General
 
-* config loading
-* profile prompt generation
-* API request validation
-* API response shape
-* history persistence
-* rewrite disabled path
-* transcription subprocess command construction
+- Prefer clear, boring implementations.
+- Keep modules small and responsibilities explicit.
+- Avoid global mutable state.
+- Use dependency injection at meaningful boundaries.
+- Avoid premature optimization.
+- Preserve unrelated user changes.
+- Do not add a dependency when the platform or existing stack already provides a clear solution.
+- Update relevant documentation when a public command, API, configuration field, or user-visible behavior changes.
 
-For external dependencies, use traits/interfaces so tests can mock:
+### Rust
 
-* transcription engine
-* rewrite engine
-* history repository
+- Use typed errors and domain values.
+- Avoid panics in request and runtime paths.
+- Do not hold blocking work on Tokio executor threads.
+- Pass subprocess arguments directly to `Command`; never invoke a shell with user-controlled strings.
+- Keep API handlers thin.
 
-Development Commands
+### Swift
 
-Provide these once the project exists:
+- Keep operating-system APIs out of SwiftUI views.
+- Use explicit state models for multi-stage workflows.
+- Use protocols/fakes for shortcut, audio, Accessibility, pasteboard, and API tests.
+- Keep UI updates on the main actor.
+- Ensure background operations are cancellable where the milestone requires cancellation.
 
-cargo run
+## Validation
+
+Run checks relevant to every changed area.
+
+Backend:
+
+```bash
+cd backend
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
-cargo fmt
-cargo clippy
+```
 
-Coding Standards
+macOS:
 
-* Prefer clear, boring Rust.
-* Keep modules small.
-* Use typed errors.
-* Avoid global mutable state.
-* Use dependency injection through traits where useful.
-* Avoid premature optimization.
-* Make the first version easy to run locally.
+```bash
+swift build --package-path frontend/macos
+swift test --package-path frontend/macos
+```
 
-First Milestone
+If a Swift test target does not yet exist and the milestone changes macOS behavior, add one.
 
-Build a working backend MVP:
+Shell scripts should be checked with `bash -n` and `shellcheck` when available.
 
-1. Axum server
-2. /health endpoint
-3. /v1/dictate multipart endpoint
-4. whisper.cpp CLI subprocess integration
-5. optional Ollama rewrite
-6. SQLite history
-7. config file support
-8. basic tests
+Never claim completion based only on compilation. Run the active milestone's manual acceptance scenarios when they are possible in the current environment. Report any scenario that still requires user verification.
 
-Success criteria:
+## Agent workflow
 
-curl -F audio=@sample.wav http://127.0.0.1:8787/v1/dictate
+Before implementation:
 
-returns:
+1. Read this file completely.
+2. Read the active milestone completely.
+3. Inspect `git status` and preserve user changes.
+4. Inspect the relevant implementation and tests.
+5. Run the existing checks for the areas being changed.
+6. Confirm the milestone's explicit non-goals.
 
-{
-  "id": "...",
-  "raw_text": "...",
-  "final_text": "...",
-  "profile": "default",
-  "timings": {
-    "transcription_ms": 0,
-    "rewrite_ms": 0,
-    "total_ms": 0
-  }
-}
+During implementation:
 
-Non-Goals For Now
+1. Work in the milestone's documented order.
+2. Keep changes scoped to the current checkpoint.
+3. Add or update tests with behavior changes.
+4. Keep the repository buildable.
+5. Do not silently broaden the milestone.
 
-Do not build these yet:
+Before handoff:
 
-* macOS app
-* global hotkey
-* clipboard paste
-* mobile clients
-* cloud sync
-* user accounts
-* billing
-* telemetry
-* streaming transcription
-* diarization
-* browser extension
+1. Run formatting, linting, tests, and builds.
+2. Run or clearly report manual acceptance coverage.
+3. Review the diff for unrelated changes.
+4. Update affected documentation.
+5. Summarize completed behavior, verification, and remaining user checks.
 
-Product Direction
+If a required choice would materially change product behavior beyond the active milestone, stop and ask the user rather than guessing.
 
-This should become the local backend for a fast, private, cross-platform dictation system.
+## Deferred product areas
 
-Optimize for:
+Unless the active milestone or user explicitly brings them into scope, do not implement:
 
-* privacy
-* low latency
-* local-first operation
-* clean API boundaries
-* future frontend flexibility
-* simple installation
+- AI Compose.
+- AI Edit Selection.
+- Profile-specific shortcuts.
+- Custom profiles.
+- Vocabulary management.
+- History regeneration and version chains.
+- Streaming transcription.
+- Native whisper bindings.
+- Production backend bundling.
+- Model download UI.
+- Full onboarding.
+- Other platform clients.
+- Cloud sync.
+- User accounts.
+- Billing.
+- Telemetry.
+- Diarization.

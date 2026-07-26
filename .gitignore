@@ -1,5 +1,6 @@
 /backend/target/
 /frontend/macos/.build/
+/frontend/macos/.swiftpm/
 /.local-dictation/
 /.DS_Store
 /.env

@@ -1,7 +1,42 @@
-use std::{env, fs};
+use std::{env, ffi::OsString, fs};
 
 use local_dictation_backend::config::{expand_path, validate_language, AppConfig};
 use serial_test::serial;
+
+struct EnvVarGuard {
+    name: &'static str,
+    original: Option<OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let guard = Self {
+            name,
+            original: env::var_os(name),
+        };
+        env::set_var(name, value);
+        guard
+    }
+
+    fn remove(name: &'static str) -> Self {
+        let guard = Self {
+            name,
+            original: env::var_os(name),
+        };
+        env::remove_var(name);
+        guard
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        if let Some(value) = &self.original {
+            env::set_var(self.name, value);
+        } else {
+            env::remove_var(self.name);
+        }
+    }
+}
 
 #[test]
 fn defaults_are_valid() {
@@ -52,6 +87,68 @@ fn rejects_non_loopback_ollama_url() {
 }
 
 #[test]
+fn rejects_upload_limit_that_cannot_include_multipart_overhead() {
+    let mut config = AppConfig::default();
+    config.server.max_upload_bytes = u64::MAX;
+
+    let error = config.validate().unwrap_err();
+    assert!(error.to_string().contains("max_upload_bytes is too large"));
+}
+
+#[test]
+fn rejects_upload_limit_above_operational_cap() {
+    let mut config = AppConfig::default();
+    config.server.max_upload_bytes = 100 * 1024 * 1024 + 1;
+
+    let error = config.validate().unwrap_err();
+    assert!(error.to_string().contains("must not exceed 104857600"));
+}
+
+#[test]
+fn rejects_audio_duration_that_cannot_include_ffmpeg_guard_second() {
+    let mut config = AppConfig::default();
+    config.server.max_audio_duration_seconds = u64::MAX;
+
+    let error = config.validate().unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("max_audio_duration_seconds is too large"));
+}
+
+#[test]
+fn rejects_audio_duration_above_operational_cap() {
+    let mut config = AppConfig::default();
+    config.server.max_audio_duration_seconds = 3_601;
+
+    let error = config.validate().unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("max_audio_duration_seconds must not exceed 3600"));
+}
+
+#[test]
+fn rejects_concurrency_above_tokio_semaphore_capacity() {
+    let mut config = AppConfig::default();
+    config.server.max_concurrent_jobs = tokio::sync::Semaphore::MAX_PERMITS + 1;
+
+    let error = config.validate().unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("max_concurrent_jobs must not exceed"));
+}
+
+#[test]
+fn rejects_concurrency_above_operational_cap() {
+    let mut config = AppConfig::default();
+    config.server.max_concurrent_jobs = 33;
+
+    let error = config.validate().unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("max_concurrent_jobs must not exceed 32"));
+}
+
+#[test]
 fn validates_language_contract() {
     assert!(validate_language("en").is_ok());
     assert!(validate_language("eng").is_ok());
@@ -68,14 +165,49 @@ fn expands_home_paths() {
 
 #[test]
 #[serial]
+fn default_config_uses_dot_config_under_home() {
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = home.path().join(".config/local-dictation");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("config.toml"), "[server]\nport = 9011\n").unwrap();
+
+    let _config = EnvVarGuard::remove("LOCAL_DICTATION_CONFIG");
+    let _port = EnvVarGuard::remove("LOCAL_DICTATION_PORT");
+    let _xdg = EnvVarGuard::remove("XDG_CONFIG_HOME");
+    let _home = EnvVarGuard::set("HOME", home.path());
+
+    let config = AppConfig::load().unwrap();
+    assert_eq!(config.server.port, 9011);
+}
+
+#[test]
+#[serial]
+fn explicit_xdg_config_home_overrides_home_default() {
+    let home = tempfile::tempdir().unwrap();
+    let xdg = tempfile::tempdir().unwrap();
+    let config_dir = xdg.path().join("local-dictation");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("config.toml"), "[server]\nport = 9012\n").unwrap();
+
+    let _config = EnvVarGuard::remove("LOCAL_DICTATION_CONFIG");
+    let _port = EnvVarGuard::remove("LOCAL_DICTATION_PORT");
+    let _home = EnvVarGuard::set("HOME", home.path());
+    let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", xdg.path());
+
+    let config = AppConfig::load().unwrap();
+    assert_eq!(config.server.port, 9012);
+}
+
+#[test]
+#[serial]
 fn env_overrides_are_supported_through_load() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     fs::write(&path, "").unwrap();
-    env::set_var("LOCAL_DICTATION_CONFIG", &path);
-    env::set_var("LOCAL_DICTATION_PORT", "8788");
+
+    let _config = EnvVarGuard::set("LOCAL_DICTATION_CONFIG", &path);
+    let _port = EnvVarGuard::set("LOCAL_DICTATION_PORT", "8788");
+
     let config = AppConfig::load().unwrap();
-    env::remove_var("LOCAL_DICTATION_PORT");
-    env::remove_var("LOCAL_DICTATION_CONFIG");
     assert_eq!(config.server.port, 8788);
 }

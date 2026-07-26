@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use axum::{extract::State, Json};
 use serde::Serialize;
 
@@ -29,23 +27,22 @@ pub enum ComponentState {
 }
 
 pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
-    let ffmpeg = if which::which(&state.config.audio.ffmpeg_binary_path).is_ok() {
-        ComponentState::Ready
-    } else {
-        ComponentState::Unavailable
-    };
-    let whisper = if which::which(&state.config.transcription.binary_path).is_ok() {
-        ComponentState::Ready
-    } else {
-        ComponentState::Unavailable
-    };
-    let model = if !state.config.transcription.model_path.is_empty()
-        && Path::new(&state.config.transcription.model_path).is_file()
-    {
-        ComponentState::Ready
-    } else {
-        ComponentState::Unavailable
-    };
+    let audio_binary = state.config.audio.ffmpeg_binary_path.clone();
+    let transcription_binary = state.config.transcription.binary_path.clone();
+    let model_path = state.config.transcription.model_path.clone();
+    let (ffmpeg, whisper, model) = tokio::task::spawn_blocking(move || {
+        (
+            component_for_available_binary(&audio_binary),
+            component_for_available_binary(&transcription_binary),
+            component_for_available_model(&model_path),
+        )
+    })
+    .await
+    .unwrap_or((
+        ComponentState::Unavailable,
+        ComponentState::Unavailable,
+        ComponentState::Unavailable,
+    ));
     let ollama = if state.config.rewrite.enabled {
         check_ollama(&state.config.rewrite.base_url).await
     } else {
@@ -76,6 +73,22 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         "degraded"
     };
     Json(HealthResponse { status, components })
+}
+
+fn component_for_available_binary(binary: &str) -> ComponentState {
+    if which::which(binary).is_ok() {
+        ComponentState::Ready
+    } else {
+        ComponentState::Unavailable
+    }
+}
+
+fn component_for_available_model(model_path: &str) -> ComponentState {
+    if !model_path.is_empty() && std::path::Path::new(model_path).is_file() {
+        ComponentState::Ready
+    } else {
+        ComponentState::Unavailable
+    }
 }
 
 async fn check_ollama(base_url: &str) -> ComponentState {

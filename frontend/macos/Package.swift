@@ -3,19 +3,23 @@
 import PackageDescription
 
 let package = Package(
-    name: "LocalDictationTester",
+    name: "Kylian",
     platforms: [
         .macOS(.v14)
     ],
     products: [
         .executable(
-            name: "LocalDictationTester",
-            targets: ["LocalDictationTesterApp"]
+            name: "Kylian",
+            targets: ["Kylian"]
         )
     ],
     targets: [
         .executableTarget(
-            name: "LocalDictationTesterApp"
+            name: "Kylian"
+        ),
+        .testTarget(
+            name: "KylianTests",
+            dependencies: ["Kylian"]
         )
     ]
 )

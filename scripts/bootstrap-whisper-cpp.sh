@@ -3,6 +3,7 @@ set -euo pipefail
 
 MODEL="base.en"
 WRITE_CONFIG="false"
+FORCE_CONFIG="false"
 PREFIX="${LOCAL_DICTATION_RUNTIME_DIR:-"$HOME/.local/share/local-dictation"}"
 REF="${WHISPER_CPP_REF:-master}"
 
@@ -11,7 +12,8 @@ usage() {
 Build whisper.cpp locally and download a ggml model.
 
 Usage:
-  scripts/bootstrap-whisper-cpp.sh [--model base.en] [--prefix DIR] [--ref REF] [--write-config]
+  scripts/bootstrap-whisper-cpp.sh [--model base.en] [--prefix DIR] [--ref REF]
+                                   [--write-config [--force-config]]
 
 Defaults:
   --model base.en
@@ -19,7 +21,8 @@ Defaults:
   --ref master
 
 The script prints LOCAL_DICTATION_WHISPER_BINARY and LOCAL_DICTATION_WHISPER_MODEL exports.
-With --write-config, it also writes ~/.config/local-dictation/config.toml.
+With --write-config, it creates ~/.config/local-dictation/config.toml.
+An existing config is preserved unless --force-config is also provided.
 USAGE
 }
 
@@ -41,6 +44,10 @@ while [[ $# -gt 0 ]]; do
       WRITE_CONFIG="true"
       shift
       ;;
+    --force-config)
+      FORCE_CONFIG="true"
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -52,6 +59,27 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$FORCE_CONFIG" == "true" && "$WRITE_CONFIG" != "true" ]]; then
+  echo "--force-config requires --write-config." >&2
+  usage >&2
+  exit 2
+fi
+
+if [[ -n "${XDG_CONFIG_HOME:-}" && "$XDG_CONFIG_HOME" == /* ]]; then
+  CONFIG_ROOT="${XDG_CONFIG_HOME%/}"
+else
+  CONFIG_ROOT="${HOME%/}/.config"
+fi
+CONFIG_DIR="$CONFIG_ROOT/local-dictation"
+CONFIG_PATH="$CONFIG_DIR/config.toml"
+
+if [[ "$WRITE_CONFIG" == "true" && "$FORCE_CONFIG" != "true" ]] \
+  && [[ -e "$CONFIG_PATH" || -L "$CONFIG_PATH" ]]; then
+  echo "Config already exists and will not be overwritten: $CONFIG_PATH" >&2
+  echo "Re-run with --write-config --force-config only if replacement is intentional." >&2
+  exit 1
+fi
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -129,9 +157,14 @@ if [[ ! -f "$MODEL_PATH" ]]; then
 fi
 
 if [[ "$WRITE_CONFIG" == "true" ]]; then
-  CONFIG_DIR="${XDG_CONFIG_HOME:-"$HOME/.config"}/local-dictation"
+  if [[ "$FORCE_CONFIG" != "true" ]] && [[ -e "$CONFIG_PATH" || -L "$CONFIG_PATH" ]]; then
+    echo "Config appeared during bootstrap and will not be overwritten: $CONFIG_PATH" >&2
+    echo "Re-run with --write-config --force-config only if replacement is intentional." >&2
+    exit 1
+  fi
+
   mkdir -p "$CONFIG_DIR"
-  cat >"$CONFIG_DIR/config.toml" <<EOF
+  cat >"$CONFIG_PATH" <<EOF
 [server]
 host = "127.0.0.1"
 port = 8787
@@ -151,7 +184,7 @@ provider = "ollama"
 base_url = "http://127.0.0.1:11434"
 model = "llama3.1:8b"
 EOF
-  echo "Wrote config: $CONFIG_DIR/config.toml"
+  echo "Wrote config: $CONFIG_PATH"
 fi
 
 cat <<EOF

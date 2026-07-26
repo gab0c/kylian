@@ -20,14 +20,6 @@ impl WhisperCliTranscriptionEngine {
         Self { config }
     }
 
-    pub fn binary_available(&self) -> bool {
-        which::which(&self.config.binary_path).is_ok()
-    }
-
-    pub fn model_available(&self) -> bool {
-        !self.config.model_path.is_empty() && Path::new(&self.config.model_path).is_file()
-    }
-
     pub fn command_args<'a>(
         &self,
         wav_path: &'a Path,
@@ -58,10 +50,19 @@ impl TranscriptionEngine for WhisperCliTranscriptionEngine {
         language: &str,
     ) -> Result<TranscriptionResult, TranscriptionError> {
         validate_language(language).map_err(|_| TranscriptionError::InvalidLanguage)?;
-        if !self.binary_available() {
+        let binary_path = self.config.binary_path.clone();
+        let binary_available =
+            tokio::task::spawn_blocking(move || which::which(binary_path).is_ok())
+                .await
+                .unwrap_or(false);
+        if !binary_available {
             return Err(TranscriptionError::BinaryMissing);
         }
-        if !self.model_available() {
+        if self.config.model_path.is_empty()
+            || !tokio::fs::metadata(&self.config.model_path)
+                .await
+                .is_ok_and(|metadata| metadata.is_file())
+        {
             return Err(TranscriptionError::ModelMissing);
         }
 
@@ -72,7 +73,7 @@ impl TranscriptionEngine for WhisperCliTranscriptionEngine {
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|_| TranscriptionError::BinaryMissing)?;
 
@@ -87,13 +88,42 @@ impl TranscriptionEngine for WhisperCliTranscriptionEngine {
         }
 
         let text_path = output_prefix.with_extension("txt");
-        let raw_text = tokio::fs::read_to_string(text_path)
+        let output = tokio::fs::read_to_string(text_path)
             .await
-            .map_err(|_| TranscriptionError::Failed)?
-            .replace("\r\n", "\n")
-            .trim()
-            .to_string();
+            .map_err(|_| TranscriptionError::Failed)?;
+        let raw_text = normalize_transcript(output)?;
 
         Ok(TranscriptionResult { raw_text })
+    }
+}
+
+fn normalize_transcript(output: String) -> Result<String, TranscriptionError> {
+    let raw_text = output.replace("\r\n", "\n").trim().to_string();
+    if raw_text.is_empty() {
+        Err(TranscriptionError::Failed)
+    } else {
+        Ok(raw_text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_transcript;
+    use crate::errors::TranscriptionError;
+
+    #[test]
+    fn rejects_blank_whisper_output() {
+        assert!(matches!(
+            normalize_transcript(" \r\n\t ".to_string()),
+            Err(TranscriptionError::Failed)
+        ));
+    }
+
+    #[test]
+    fn trims_and_normalizes_whisper_output() {
+        assert_eq!(
+            normalize_transcript("  first line\r\nsecond line \n".to_string()).unwrap(),
+            "first line\nsecond line"
+        );
     }
 }

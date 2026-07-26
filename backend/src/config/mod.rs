@@ -5,6 +5,11 @@ use url::Url;
 
 use crate::{errors::ConfigError, profiles::Profile};
 
+pub const MULTIPART_BODY_OVERHEAD_BYTES: u64 = 16 * 1024;
+pub const MAX_CONFIGURED_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_CONFIGURED_AUDIO_DURATION_SECONDS: u64 = 60 * 60;
+pub const MAX_CONFIGURED_CONCURRENT_JOBS: usize = 32;
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -219,15 +224,61 @@ impl AppConfig {
                 "server.max_upload_bytes must be nonzero".to_string(),
             ));
         }
+        let multipart_body_bytes = self
+            .server
+            .max_upload_bytes
+            .checked_add(MULTIPART_BODY_OVERHEAD_BYTES)
+            .ok_or_else(|| {
+                ConfigError::InvalidValue(
+                    "server.max_upload_bytes is too large for multipart framing".to_string(),
+                )
+            })?;
+        usize::try_from(multipart_body_bytes).map_err(|_| {
+            ConfigError::InvalidValue(
+                "server.max_upload_bytes exceeds this platform's body-size limit".to_string(),
+            )
+        })?;
+        if self.server.max_upload_bytes > MAX_CONFIGURED_UPLOAD_BYTES {
+            return Err(ConfigError::InvalidValue(format!(
+                "server.max_upload_bytes must not exceed {MAX_CONFIGURED_UPLOAD_BYTES} (100 MiB)"
+            )));
+        }
         if self.server.max_audio_duration_seconds == 0 {
             return Err(ConfigError::InvalidValue(
                 "server.max_audio_duration_seconds must be nonzero".to_string(),
             ));
         }
+        if self
+            .server
+            .max_audio_duration_seconds
+            .checked_add(1)
+            .is_none()
+        {
+            return Err(ConfigError::InvalidValue(
+                "server.max_audio_duration_seconds is too large".to_string(),
+            ));
+        }
+        if self.server.max_audio_duration_seconds > MAX_CONFIGURED_AUDIO_DURATION_SECONDS {
+            return Err(ConfigError::InvalidValue(format!(
+                "server.max_audio_duration_seconds must not exceed \
+                 {MAX_CONFIGURED_AUDIO_DURATION_SECONDS}"
+            )));
+        }
         if self.server.max_concurrent_jobs == 0 {
             return Err(ConfigError::InvalidValue(
                 "server.max_concurrent_jobs must be nonzero".to_string(),
             ));
+        }
+        if self.server.max_concurrent_jobs > tokio::sync::Semaphore::MAX_PERMITS {
+            return Err(ConfigError::InvalidValue(format!(
+                "server.max_concurrent_jobs must not exceed {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            )));
+        }
+        if self.server.max_concurrent_jobs > MAX_CONFIGURED_CONCURRENT_JOBS {
+            return Err(ConfigError::InvalidValue(format!(
+                "server.max_concurrent_jobs must not exceed {MAX_CONFIGURED_CONCURRENT_JOBS}"
+            )));
         }
         if self.audio.processing_timeout_seconds == 0
             || self.transcription.timeout_seconds == 0
@@ -293,8 +344,14 @@ fn default_config_path() -> (Option<PathBuf>, bool) {
     if let Ok(path) = env::var("LOCAL_DICTATION_CONFIG") {
         return (Some(PathBuf::from(path)), true);
     }
+
+    let config_root = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| dirs::home_dir().map(|home| home.join(".config")));
+
     (
-        dirs::config_dir().map(|dir| dir.join("local-dictation").join("config.toml")),
+        config_root.map(|dir| dir.join("local-dictation").join("config.toml")),
         false,
     )
 }

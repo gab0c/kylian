@@ -1,109 +1,146 @@
-# i-hate-typing
+# Kylian
 
-Local-first dictation backend for a Wispr Flow–style voice-to-text workflow.
+Kylian is a fast, private, local-first dictation product. The repository contains:
 
-This repository currently contains the backend MVP only. It exposes an HTTP API that accepts audio, normalizes it locally with FFmpeg, transcribes with a local `whisper.cpp` CLI binary, optionally rewrites the transcript through local Ollama, and stores completed jobs in SQLite.
+- a platform-neutral Rust backend in `backend/`;
+- a native macOS client in `frontend/macos/`.
+
+The backend normalizes audio with FFmpeg, transcribes locally with `whisper.cpp`, optionally cleans the transcript with local Ollama, and stores structured history in SQLite. Audio is never saved. The macOS client owns recording, the global shortcut, the floating status pill, text insertion, clipboard fallback, permissions, preferences, and menu-bar behavior.
+
+The active product scope is [Milestone 1: Standard Dictation](docs/milestones/01-standard-dictation.md): hold Control + Option + Space, speak, release, and Kylian inserts the result at the original cursor using the active profile. The shortcut, microphone input, and active preferences are editable and persistent.
+
+Escape cancels an active recording, accidental presses shorter than about 200 milliseconds are ignored, and production UI does not expose a Record button. If direct insertion or paste fails, Kylian leaves the result on the clipboard as a recoverable delivery outcome.
 
 ## Current scope
 
-Implemented:
+Implemented for Standard Dictation:
 
-- Axum/Tokio HTTP server.
-- `GET /health`.
-- `POST /v1/dictate` multipart endpoint.
-- FFmpeg audio normalization for common client-native formats.
-- whisper.cpp CLI subprocess integration.
-- Optional Ollama rewrite through localhost.
-- Built-in rewrite profiles.
-- SQLite history endpoints.
-- TOML configuration and environment overrides.
-- Structured JSON error responses.
+- Axum/Tokio local HTTP service with versioned `/v1` APIs.
+- FFmpeg audio validation and normalization.
+- Local `whisper.cpp` CLI transcription.
+- Optional, recoverable Ollama cleanup.
+- Six backend-owned built-in profiles.
+- SQLite processing and delivery history.
+- Native macOS shortcut, selectable microphone input, recording, overlay, insertion, clipboard fallback, menu bar, preferences, profiles, and history UI.
+- Structured fatal errors and typed cleanup/delivery outcomes.
+- A repository-root development launcher for the backend and macOS app.
 
-Deferred:
+Explicitly deferred:
 
-- WebSocket streaming.
-- Native whisper bindings.
-- Custom profiles.
-- Timestamp and segment metadata.
-- macOS app, global hotkey, clipboard paste, mobile clients, cloud sync, users, billing, and telemetry.
+- AI Compose and AI Edit Selection.
+- Profile-specific shortcuts, custom profiles, and vocabulary.
+- History regeneration, version chains, and the final history redesign.
+- Streaming or partial transcription and native whisper bindings.
+- Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
+- Windows, Linux, mobile, and browser clients.
+- Cloud services, accounts, sync, billing, and telemetry.
+- Audio persistence.
 
 ## Prerequisites
 
-Install:
+For the complete macOS workflow:
 
-- Rust stable toolchain.
-- FFmpeg available on `PATH`, or configured through `LOCAL_DICTATION_FFMPEG_BINARY`.
-- For local ASR: `whisper.cpp` with `whisper-cli` built and a compatible `ggml-*.bin` model.
-- Optional: Ollama running locally for rewrite support.
+- macOS 14 or later.
+- A Swift 6.2 toolchain and Xcode Command Line Tools, including `swift` and `codesign`.
+- Rust stable with `cargo`.
+- FFmpeg on `PATH`, or `LOCAL_DICTATION_FFMPEG_BINARY` pointing to it.
+- `whisper-cli` and a compatible `ggml-*.bin` model.
+- `git`, CMake, and `curl` for the included whisper.cpp bootstrap.
+- Optional: Ollama running locally with the configured model for AI cleanup.
 
-The repo includes automation for whisper.cpp so users do not need to manually wire binary/model paths.
-
-## Recommended local setup
-
-From the repo root:
-
-```bash
-scripts/bootstrap-whisper-cpp.sh --model base.en --write-config
-```
-
-This will:
-
-- clone whisper.cpp into `~/.local/share/local-dictation/whisper.cpp`;
-- build `whisper-cli`;
-- download `ggml-base.en.bin`;
-- optionally write `~/.config/local-dictation/config.toml`.
-
-The bootstrap script requires `git`, `cmake`, and `curl`. FFmpeg is still required at runtime. On macOS with Homebrew:
+For example, after installing Xcode Command Line Tools and Rust:
 
 ```bash
 brew install cmake ffmpeg
 ```
 
-Then run:
+Kylian does not install, start, stop, or otherwise manage Ollama.
+
+## One-time local setup
+
+From the repository root:
+
+```bash
+scripts/bootstrap-whisper-cpp.sh --model base.en --write-config
+```
+
+This clones whisper.cpp under `~/.local/share/local-dictation`, builds `whisper-cli`, downloads `ggml-base.en.bin`, and creates the local backend config. Choose another model, such as `small.en`, on the initial command if preferred.
+
+The generated config disables AI cleanup so transcription works without Ollama. Enable `[rewrite].enabled` manually after starting Ollama and pulling the configured model.
+
+The bootstrap preserves an existing config and exits instead of overwriting it. `--force-config` is available only for an intentional replacement. Without `--write-config`, the script prints the environment variables needed to use the built binary and model.
+
+The config path is:
+
+```text
+${XDG_CONFIG_HOME}/local-dictation/config.toml
+```
+
+when `XDG_CONFIG_HOME` is an absolute path, otherwise:
+
+```text
+~/.config/local-dictation/config.toml
+```
+
+## Primary development workflow
+
+After the one-time setup, run this from the repository root:
+
+```bash
+scripts/dev.sh
+```
+
+The script:
+
+1. validates the required macOS development commands;
+2. starts the Rust backend through `scripts/run-local-backend.sh`;
+3. waits for `/health` and explains degraded components;
+4. builds the `Kylian` Swift package;
+5. creates and ad-hoc signs a development-only app bundle;
+6. launches the signed app through macOS LaunchServices and supervises the app and backend;
+7. stops the backend when Kylian or the script exits.
+
+The generated wrapper is:
+
+```text
+frontend/macos/.build/kylian-development/Kylian.app
+```
+
+It uses the stable development bundle ID `com.kylian.dictation.development`, supplies the microphone usage metadata that a bare Swift Package executable does not, and launches through LaunchServices so macOS attributes Microphone and Accessibility permissions to Kylian rather than the terminal. Do not run the executable inside the bundle directly when testing permissions. This wrapper is for local development only; it is not production packaging or backend bundling.
+
+macOS may request Microphone and Accessibility permission on first use. Grant them to `Kylian (Development)` in System Settings if needed. `scripts/dev.sh` does not modify an existing config or manage Ollama.
+
+Kylian Settings includes an Input Device picker. “System Default” follows the current macOS default whenever a recording begins; choosing a named microphone stores that device for later launches. If an explicitly selected microphone is disconnected, Kylian keeps the choice and asks you to reconnect it or select another device instead of silently recording from a different source.
+
+The client defaults to `http://127.0.0.1:8787`. `scripts/dev.sh` automatically passes the backend's resolved loopback origin to the client. When launching the Swift executable independently against another port, set `KYLIAN_BACKEND_URL` to the same origin.
+
+To run only the backend:
+
+```bash
+scripts/run-local-backend.sh
+```
+
+The wrapper respects a readable config and `LOCAL_DICTATION_*` overrides. Without a config, it uses the paths produced by the bootstrap and disables cleanup. Direct backend development also remains available:
 
 ```bash
 cd backend
 cargo run
 ```
 
-Or use the wrapper:
+## Docker backend-only workflow
 
-```bash
-scripts/run-local-backend.sh
-```
-
-If you want a different model:
-
-```bash
-scripts/bootstrap-whisper-cpp.sh --model small.en --write-config
-LOCAL_DICTATION_WHISPER_MODEL_NAME=small.en scripts/run-local-backend.sh
-```
-
-Common whisper.cpp models include `tiny.en`, `base.en`, `small.en`, `medium.en`, and multilingual variants without `.en`.
-
-## Docker setup
-
-Docker is useful for reproducible local/server testing. It is not the ideal future Mac-app UX because it requires Docker to be installed and running.
-
-Build and run the backend container:
+Docker remains useful for reproducible backend-only testing. It does not build or run the native macOS client.
 
 ```bash
 docker compose up --build
 ```
 
-The image includes:
-
-- the Rust backend binary;
-- FFmpeg;
-- `whisper-cli`;
-- the selected whisper.cpp model.
-
-Defaults:
+The image includes the Rust backend, FFmpeg, `whisper-cli`, and the selected whisper.cpp model. Defaults:
 
 - model: `base.en`;
-- rewrite: disabled;
-- API exposed only on host loopback as `127.0.0.1:8787`;
-- SQLite data stored in the `local-dictation-data` Docker volume.
+- AI cleanup: disabled;
+- API exposed on host loopback at `127.0.0.1:8787`;
+- SQLite data stored in the `local-dictation-data` volume.
 
 Use another model:
 
@@ -111,103 +148,66 @@ Use another model:
 WHISPER_MODEL=small.en docker compose up --build
 ```
 
-Test:
+Test the backend:
 
 ```bash
 curl http://127.0.0.1:8787/health
 curl -F "audio=@sample.wav;type=audio/wav" -F rewrite=false http://127.0.0.1:8787/v1/dictate
 ```
 
-Ollama rewrite is disabled in the Docker default because this backend intentionally restricts LLM calls to loopback URLs. Calling a host Ollama from inside Docker usually requires `host.docker.internal`, which is not loopback inside the container. For now, use Docker for ASR-only testing, or run the backend directly on the host when testing Ollama.
+Ollama is disabled in the Docker default because Kylian restricts LLM calls to loopback URLs. A host Ollama reached through `host.docker.internal` is not loopback inside the container. Use Docker for ASR-only testing, or run the backend directly on the host when testing Ollama.
 
 ## Configuration
 
-Default config path:
-
-```text
-~/.config/local-dictation/config.toml
-```
-
-You can also set:
+See [config.example.toml](config.example.toml). Environment variables override file values where supported:
 
 ```bash
 export LOCAL_DICTATION_CONFIG=/path/to/config.toml
-```
-
-See [config.example.toml](config.example.toml).
-
-Important environment overrides:
-
-```bash
-export LOCAL_DICTATION_PORT=8787
 export LOCAL_DICTATION_HOST=127.0.0.1
+export LOCAL_DICTATION_PORT=8787
 export LOCAL_DICTATION_FFMPEG_BINARY=ffmpeg
 export LOCAL_DICTATION_WHISPER_BINARY=/path/to/whisper-cli
 export LOCAL_DICTATION_WHISPER_MODEL=/path/to/ggml-base.en.bin
 export LOCAL_DICTATION_OLLAMA_URL=http://127.0.0.1:11434
 export LOCAL_DICTATION_OLLAMA_MODEL=llama3.1:8b
+export LOCAL_DICTATION_REWRITE_ENABLED=true
+export LOCAL_DICTATION_HISTORY_ENABLED=true
 ```
 
-The service binds to `127.0.0.1:8787` by default. Non-loopback Ollama URLs are rejected. Non-loopback server binding is allowed only by explicit configuration and logs a warning.
+The service binds to `127.0.0.1:8787` by default. Non-loopback Ollama URLs are rejected. A non-loopback server bind requires explicit configuration and produces a warning.
 
-## Run
+Startup also enforces resource-safety caps: `max_upload_bytes` may not exceed
+100 MiB, `max_audio_duration_seconds` may not exceed 3600, and
+`max_concurrent_jobs` may not exceed 32. The defaults remain 25 MiB, 600 seconds,
+and one job.
 
-```bash
-cd backend
-cargo run
-```
+AI cleanup has two gates:
 
-Health:
+- backend cleanup must be enabled through `[rewrite].enabled` or `LOCAL_DICTATION_REWRITE_ENABLED=true`;
+- the dictation request must omit `rewrite` or send `rewrite=true`.
 
-```bash
-curl http://127.0.0.1:8787/health
-```
+If either gate is disabled, Ollama is skipped and `cleanup_status` is `skipped`. A request cannot override a disabled backend cleanup configuration.
 
-Dictate:
+## Profiles and Raw mode
 
-```bash
-curl -F "audio=@sample.wav;type=audio/wav" http://127.0.0.1:8787/v1/dictate
-```
+`GET /v1/profiles` is the source of truth for profile IDs, display names, descriptions, and rewrite behavior. The built-ins are returned in this order:
 
-Raw/no rewrite:
+| ID | Name |
+| --- | --- |
+| `default` | Default |
+| `casual` | Casual |
+| `very_casual` | Very Casual |
+| `formal` | Formal |
+| `happy` | Happy |
+| `summary_notes` | Summary/Notes |
 
-```bash
-curl \
-  -F "audio=@sample.wav;type=audio/wav" \
-  -F profile=raw \
-  http://127.0.0.1:8787/v1/dictate
-```
+All six profiles use shared safety rules: preserve meaning and intent, add no facts, return only transformed text, and never discuss the prompt or transformation.
 
-With metadata:
-
-```bash
-curl \
-  -F "audio=@sample.webm;type=audio/webm" \
-  -F profile=default \
-  -F language=en \
-  -F rewrite=true \
-  -F 'client_metadata={"name":"macos-app","platform":"macos"}' \
-  http://127.0.0.1:8787/v1/dictate
-```
-
-## macOS test frontend
-
-A basic SwiftUI test client lives in `frontend/macos`. It is intended for local backend testing only: record audio or choose an audio file, select a profile, toggle rewrite, and submit to `/v1/dictate`.
-
-Run the backend first, then in another terminal:
-
-```bash
-cd frontend/macos
-swift run
-```
-
-The app defaults to `http://127.0.0.1:8787`.
-If it does not appear in front, check the Dock for `LocalDictationTester`; terminal-launched macOS apps can briefly start behind the active terminal window.
-The first use of `Record` should trigger macOS microphone permission. If access was denied, enable microphone access for the launched app or terminal in System Settings, then restart it.
+Raw is a processing mode, not a profile. To use Raw mode, retain the selected profile and send `rewrite=false`. The backend skips Ollama, returns the transcription unchanged, and records `cleanup_status: "skipped"`. `profile=raw` is invalid.
 
 ## Supported audio uploads
 
-Declared content types accepted:
+Accepted declared content types:
 
 - `audio/webm`
 - `audio/mp4`
@@ -220,50 +220,68 @@ Declared content types accepted:
 - `audio/mpeg`
 - `audio/mp3`
 
-Uploads are written to a request-scoped temporary directory and converted with FFmpeg to mono 16 kHz signed 16-bit PCM WAV before transcription. Temporary files are removed when the request completes.
-
-Audio is not stored in SQLite.
+Uploads use a request-scoped temporary directory and are converted to mono 16 kHz signed 16-bit PCM WAV. Temporary files are removed after success, cancellation, timeout, or failure. Neither uploaded nor normalized audio is stored in SQLite.
 
 ## API
 
 ### `GET /health`
 
-Returns HTTP 200 while the server is running. Missing FFmpeg, whisper, model, Ollama, or history dependencies produce `degraded` health rather than preventing startup.
+Returns HTTP 200 while the service is running. Missing dependencies produce `degraded` health rather than hiding component state:
 
 ```json
 {
   "status": "degraded",
   "components": {
     "ffmpeg": "ready",
-    "whisper": "unavailable",
-    "model": "unavailable",
+    "whisper": "ready",
+    "model": "ready",
     "ollama": "unavailable",
     "history": "ready"
   }
 }
 ```
 
-Component states are `ready`, `unavailable`, or `disabled`.
+Component states are `ready`, `unavailable`, or `disabled`. An unavailable Ollama component does not prevent transcription; requested cleanup uses raw fallback.
+
+### `GET /v1/profiles`
+
+Returns `default_profile` and the ordered built-in profiles. Each profile contains `id`, `name`, `description`, and `rewrites`.
 
 ### `POST /v1/dictate`
 
 Multipart fields:
 
 - `audio`: required file; exactly one.
-- `profile`: optional; one of `default`, `email`, `notes`, `code`, `casual`, `raw`.
-- `language`: optional; `auto` or lowercase 2–3 letter code.
-- `rewrite`: optional; literal `true` or `false`.
+- `profile`: optional; defaults to `default` and accepts one of the six IDs above.
+- `language`: optional; `auto` or a lowercase 2–3 letter code.
+- `rewrite`: optional literal `true` or `false`; omitted means cleanup is requested.
 - `client_metadata`: optional JSON with `name` and/or `platform`.
 
-Example success:
+Example:
+
+```bash
+curl \
+  -F "audio=@sample.wav;type=audio/wav" \
+  -F profile=default \
+  -F language=en \
+  -F rewrite=true \
+  -F 'client_metadata={"name":"kylian","platform":"macos"}' \
+  http://127.0.0.1:8787/v1/dictate
+```
+
+Full success response:
 
 ```json
 {
   "id": "7f7b675b-79a6-47a8-a5ce-3c6a4a8a9ed3",
-  "raw_text": "transcribed text",
-  "final_text": "cleaned up text",
+  "mode": "standard",
+  "raw_text": "this is the original transcription",
+  "final_text": "This is the cleaned transcription.",
   "profile": "default",
   "language": "en",
+  "cleanup_status": "applied",
+  "rewrite_error_code": null,
+  "delivery_status": "pending",
   "timings": {
     "transcription_ms": 1234,
     "rewrite_ms": 456,
@@ -272,39 +290,58 @@ Example success:
 }
 ```
 
-Rewrite behavior:
+Cleanup outcomes:
 
-- `profile=raw` always skips rewrite.
-- Explicit `rewrite=true|false` overrides the config default.
-- Omitted `rewrite` uses `[rewrite].enabled`.
-- If requested rewrite fails, the request fails and no completed history row is saved.
+- `applied`: Ollama returned the final text.
+- `skipped`: cleanup was disabled by either gate; `final_text` equals `raw_text`.
+- `failed`: Ollama or its model was unavailable, timed out, or failed; `final_text` still equals `raw_text`.
 
-### `GET /v1/profiles`
+A cleanup failure after successful transcription returns HTTP 200. `rewrite_error_code` contains one of `ollama_unavailable`, `rewrite_model_unavailable`, `rewrite_timeout`, or `rewrite_failed`. When history is enabled, the raw transcript is persisted before cleanup begins, and the selected profile is preserved.
 
-Returns built-in profile metadata.
+`pending` may appear in history while processing is in progress. `unknown` is reserved for ambiguous records migrated from the pre-Milestone-1 schema.
 
 ### `GET /v1/history`
 
-Query parameters:
+Accepts `limit` (default 50, maximum 100) and `offset` (default 0). Results are newest-first summaries without full transcript bodies.
 
-- `limit`: default 50, max 100.
-- `offset`: default 0.
-
-Returns newest-first summaries without full transcripts.
+Each summary includes `mode`, `profile`, `language`, `text_preview`, `cleanup_status`, nullable `rewrite_error_code`, `delivery_status`, timings, timestamp, and optional client metadata.
 
 ### `GET /v1/history/:id`
 
-Returns the complete stored job.
+Returns the same structured processing and delivery outcome plus `raw_text` and `final_text`.
+
+### `PUT /v1/history/:id/delivery`
+
+The originating client reports its final delivery outcome after insertion is attempted:
+
+```bash
+curl \
+  -X PUT \
+  -H "Content-Type: application/json" \
+  -d '{"status":"inserted"}' \
+  http://127.0.0.1:8787/v1/history/7f7b675b-79a6-47a8-a5ce-3c6a4a8a9ed3/delivery
+```
+
+Only `inserted` and `copied_to_clipboard` are accepted:
+
+```json
+{
+  "id": "7f7b675b-79a6-47a8-a5ce-3c6a4a8a9ed3",
+  "delivery_status": "inserted"
+}
+```
+
+The operation is idempotent. Clients cannot report `pending`. Invalid state values return the structured `invalid_request` error.
 
 ### `DELETE /v1/history/:id`
 
 Deletes a stored job and returns HTTP 204.
 
-If history is disabled, history endpoints return `history_disabled`; dictation still returns a generated ID without persistence.
+When history is disabled, dictation still succeeds without persistence. History reads, deletion, and delivery reporting return `history_disabled`; delivery reporting failure must not invalidate text already inserted or copied by the client.
 
-## Error contract
+## Fatal error contract
 
-Every API error returns:
+Fatal request, audio, transcription, and history failures use:
 
 ```json
 {
@@ -315,63 +352,52 @@ Every API error returns:
 }
 ```
 
-Important codes include:
+Stable fatal codes include `missing_audio`, `unsupported_audio_format`, `invalid_audio`, `upload_too_large`, `audio_processing_failed`, `audio_processing_timeout`, `audio_too_long`, `ffmpeg_binary_missing`, `transcription_binary_missing`, `model_file_missing`, `no_speech_detected`, `transcription_failed`, `transcription_timeout`, `invalid_profile`, `invalid_language`, `invalid_request`, `invalid_id`, `history_disabled`, `history_not_found`, `history_failed`, and `internal_error`.
 
-- `missing_audio`
-- `unsupported_audio_format`
-- `invalid_audio`
-- `upload_too_large`
-- `audio_processing_failed`
-- `audio_processing_timeout`
-- `audio_too_long`
-- `ffmpeg_binary_missing`
-- `transcription_binary_missing`
-- `model_file_missing`
-- `transcription_failed`
-- `transcription_timeout`
-- `ollama_unavailable`
-- `rewrite_model_unavailable`
-- `rewrite_failed`
-- `rewrite_timeout`
-- `invalid_profile`
-- `invalid_language`
-- `invalid_request`
-- `history_disabled`
-- `history_not_found`
-- `history_failed`
-- `internal_error`
+Cleanup failure codes are response/history metadata after a successful transcription, not fatal `POST /v1/dictate` errors. Error bodies and diagnostics do not expose subprocess stderr, SQL details, local paths, audio, prompts, or transcript contents.
 
-Error bodies do not expose subprocess stderr, SQL details, local paths, audio content, or transcript content.
+## Validation
 
-## Development
-
-After installing Rust:
+Backend:
 
 ```bash
 cd backend
-cargo fmt --all --check
+cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-targets
+cargo test
 ```
 
-No automated test should require a real whisper model, FFmpeg process, or Ollama server.
+macOS:
 
-## Troubleshooting degraded health
+```bash
+swift build --package-path frontend/macos
+swift test --package-path frontend/macos
+```
+
+If `xcode-select` points at a Command Line Tools SDK without the Swift Testing runtime, select full Xcode or prefix the test command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+
+Shell:
+
+```bash
+bash -n scripts/bootstrap-whisper-cpp.sh
+bash -n scripts/run-local-backend.sh
+bash -n scripts/dev.sh
+```
+
+Run `shellcheck` on the scripts when it is installed. Automated tests use fakes and do not type into the active application or require a live whisper model, FFmpeg process, or Ollama service.
+
+## Troubleshooting
 
 - `ffmpeg: unavailable`: install FFmpeg or set `LOCAL_DICTATION_FFMPEG_BINARY`.
-- `whisper: unavailable`: build/install `whisper-cli` or set `LOCAL_DICTATION_WHISPER_BINARY`.
-- `model: unavailable`: set `LOCAL_DICTATION_WHISPER_MODEL` to a readable model file.
-- `ollama: unavailable`: start `ollama serve`, pull the configured model, or disable rewriting.
-- `history: unavailable`: check the configured SQLite directory permissions.
-- `Address already in use` or curl still shows old health: another backend is already listening on port 8787. Stop it or run with another port:
+- `whisper: unavailable`: run the bootstrap or set `LOCAL_DICTATION_WHISPER_BINARY`.
+- `model: unavailable`: run the bootstrap or set `LOCAL_DICTATION_WHISPER_MODEL`.
+- `ollama: unavailable`: start Ollama and ensure the configured model is present, or keep cleanup disabled. Dictation falls back to raw text.
+- `history: unavailable`: check the configured SQLite path and directory permissions.
+- Microphone or Accessibility denied: enable `Kylian (Development)` under Privacy & Security, then relaunch `scripts/dev.sh`.
+- `No speech was detected`: choose a working Input Device in Kylian Settings. If a Bluetooth microphone is switching routes, reconnect it or select the built-in or USB microphone and retry.
+- Port 8787 already in use:
 
   ```bash
   lsof -nP -iTCP:8787 -sTCP:LISTEN
-  LOCAL_DICTATION_PORT=8788 scripts/run-local-backend.sh
+  LOCAL_DICTATION_PORT=8788 scripts/dev.sh
   ```
-
-Fast fix for missing whisper/model:
-
-```bash
-scripts/bootstrap-whisper-cpp.sh --model base.en --write-config
-```

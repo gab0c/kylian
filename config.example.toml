@@ -1,6 +1,7 @@
 [server]
 host = "127.0.0.1"
 port = 8787
+# Safety caps: 100 MiB, 3600 seconds, and 32 concurrent jobs.
 max_upload_bytes = 26214400
 max_audio_duration_seconds = 600
 max_concurrent_jobs = 1

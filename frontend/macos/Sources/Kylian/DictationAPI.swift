@@ -1,6 +1,23 @@
 import Foundation
 
-struct DictationAPI {
+@MainActor
+protocol DictationAPIClient {
+    func health() async throws -> HealthResponse
+    func profiles() async throws -> ProfilesResponse
+    func history(limit: UInt32, offset: UInt32) async throws -> HistoryListResponse
+    func historyDetail(id: UUID) async throws -> HistoryDetail
+    func deleteHistory(id: UUID) async throws
+    func dictate(
+        audioURL: URL,
+        profile: String,
+        language: String,
+        rewrite: Bool
+    ) async throws -> DictateResponse
+    func updateDelivery(id: UUID, status: DeliveryStatus) async throws -> DeliveryUpdateResponse
+}
+
+@MainActor
+struct DictationAPI: DictationAPIClient {
     var baseURL: URL
 
     func health() async throws -> HealthResponse {
@@ -63,7 +80,7 @@ struct DictationAPI {
         body.appendMultipartField(name: "rewrite", value: rewrite ? "true" : "false", boundary: boundary)
         body.appendMultipartField(
             name: "client_metadata",
-            value: #"{"name":"swiftui-test-client","platform":"macos"}"#,
+            value: #"{"name":"kylian","platform":"macos"}"#,
             boundary: boundary
         )
 
@@ -81,6 +98,21 @@ struct DictationAPI {
         let (data, response) = try await URLSession.shared.data(for: request)
         try validate(response: response, data: data)
         return try JSONDecoder().decode(DictateResponse.self, from: data)
+    }
+
+    func updateDelivery(id: UUID, status: DeliveryStatus) async throws -> DeliveryUpdateResponse {
+        guard status == .inserted || status == .copiedToClipboard else {
+            throw DictationClientError.invalidDeliveryStatus
+        }
+
+        var request = URLRequest(url: endpoint("/v1/history/\(id.uuidString)/delivery"))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(DeliveryUpdateRequest(status: status))
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validate(response: response, data: data)
+        return try JSONDecoder().decode(DeliveryUpdateResponse.self, from: data)
     }
 
     private func endpoint(_ path: String) -> URL {
@@ -107,6 +139,7 @@ struct DictationAPI {
 enum DictationClientError: LocalizedError {
     case invalidBaseURL
     case invalidResponse
+    case invalidDeliveryStatus
     case httpStatus(Int)
     case api(statusCode: Int, code: String, message: String)
 
@@ -115,13 +148,83 @@ enum DictationClientError: LocalizedError {
         case .invalidBaseURL:
             "Enter a valid backend URL."
         case .invalidResponse:
-            "The backend returned an invalid response."
+            "The backend returned a response Kylian couldn't read. Try again."
+        case .invalidDeliveryStatus:
+            "Only completed delivery outcomes can be reported."
         case .httpStatus(let statusCode):
-            "Request failed with HTTP \(statusCode)."
-        case .api(let statusCode, let code, let message):
-            "\(message) (\(code), HTTP \(statusCode))"
+            "The backend returned an unexpected response (HTTP \(statusCode)). Try again."
+        case .api(_, let code, let message):
+            Self.apiGuidance[code] ?? message
         }
     }
+
+    /// Calm, actionable messages keyed by the backend's stable error codes.
+    /// Unknown codes fall back to the backend's own message, without the
+    /// machine-readable code or HTTP status.
+    private static let apiGuidance: [String: String] = [
+        "no_speech_detected":
+            "No speech was detected. Check Sound > Input or reconnect the selected microphone, then try again.",
+        "missing_audio":
+            "The recording never reached the backend. Try again.",
+        "unsupported_audio_format":
+            "The backend didn't understand the recording. Try again.",
+        "invalid_audio":
+            "The recording couldn't be read. Try again.",
+        "upload_too_large":
+            "That recording was too large. Try a shorter dictation.",
+        "audio_too_long":
+            "That dictation was too long. Try a shorter one.",
+        "audio_processing_timeout":
+            "Preparing the audio took too long. Try again.",
+        "audio_processing_failed":
+            "The backend couldn't prepare the audio. Try again.",
+        "ffmpeg_binary_missing":
+            "The backend can't find FFmpeg. Re-run the backend setup, then restart it.",
+        "transcription_binary_missing":
+            "The backend can't find whisper.cpp. Run scripts/bootstrap-whisper-cpp.sh, then restart it.",
+        "model_file_missing":
+            "The transcription model is missing. Run scripts/bootstrap-whisper-cpp.sh, then restart the backend.",
+        "transcription_timeout":
+            "Transcription took too long. Try a shorter dictation.",
+        "transcription_failed":
+            "Transcription failed. Check the backend log, then try again.",
+        "invalid_language":
+            "The backend rejected the recording's language. Try again.",
+        "invalid_profile":
+            "The active profile no longer exists. Choose a profile in Kylian, then try again.",
+        "history_failed":
+            "The backend couldn't save this dictation. Check its log, then try again.",
+        "internal_error":
+            "Something went wrong in the backend. Check its log, then try again."
+    ]
+
+    /// The user-facing message for any failure surfaced by the dictation
+    /// workflow, including connectivity failures that never carry an API code.
+    static func failureMessage(for error: Error) -> String {
+        if let clientError = error as? DictationClientError,
+           let description = clientError.errorDescription {
+            return description
+        }
+        if let urlError = error as? URLError, urlError.isBackendConnectivityFailure {
+            return "Kylian couldn't reach the backend. Start it with scripts/dev.sh, then try again."
+        }
+        return error.localizedDescription
+    }
+}
+
+private extension URLError {
+    var isBackendConnectivityFailure: Bool {
+        [
+            .cannotConnectToHost,
+            .cannotFindHost,
+            .networkConnectionLost,
+            .notConnectedToInternet
+        ].contains(code)
+    }
+}
+
+private struct DeliveryUpdateRequest: Encodable {
+    let status: DeliveryStatus
 }
 
 private extension Data {

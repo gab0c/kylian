@@ -50,6 +50,8 @@ pub enum AudioError {
     UnsupportedFormat,
     #[error("invalid audio")]
     InvalidAudio,
+    #[error("no speech detected")]
+    NoSpeechDetected,
     #[error("upload too large")]
     UploadTooLarge,
     #[error("ffmpeg binary missing")]
@@ -154,6 +156,11 @@ impl ApiError {
                 "invalid_audio",
                 StatusCode::BAD_REQUEST,
                 "Invalid audio upload",
+            ),
+            Self::Audio(AudioError::NoSpeechDetected) => (
+                "no_speech_detected",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "No speech was detected. Check the selected microphone and try again.",
             ),
             Self::Audio(AudioError::UploadTooLarge) => (
                 "upload_too_large",

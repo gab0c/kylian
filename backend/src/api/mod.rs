@@ -5,7 +5,7 @@ pub mod models;
 pub mod profiles;
 
 use axum::{
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 
@@ -21,4 +21,5 @@ pub fn routes() -> Router<AppState> {
             "/v1/history/:id",
             get(history::get_history).delete(history::delete_history),
         )
+        .route("/v1/history/:id/delivery", put(history::update_delivery))
 }

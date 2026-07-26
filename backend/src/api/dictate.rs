@@ -13,8 +13,10 @@ use crate::{
     api::models::{ClientMetadata, DictateResponse},
     audio::{extension_for_content_type, is_supported_content_type, UploadedAudio},
     config::validate_language,
-    errors::{ApiError, AudioError},
-    history::{DictationJob, Timings},
+    errors::{ApiError, AudioError, HistoryError, TranscriptionError},
+    history::{
+        CleanupOutcome, DeliveryStatus, DictationJob, DictationMode, RewriteErrorCode, Timings,
+    },
     profiles::Profile,
     AppState,
 };
@@ -58,36 +60,27 @@ pub async fn dictate(
     let transcription_start = Instant::now();
     let prepared = state.audio.prepare(upload).await?;
     let transcript = state.transcription.transcribe(&prepared, &language).await?;
+    if transcript.raw_text.trim().is_empty() {
+        return Err(TranscriptionError::Failed.into());
+    }
     let transcription_ms = elapsed_ms(transcription_start);
 
-    let should_rewrite = profile.rewrites() && form.rewrite.unwrap_or(state.config.rewrite.enabled);
-    let rewrite_start = Instant::now();
-    let final_text = if should_rewrite {
-        state.rewrite.rewrite(&transcript.raw_text, profile).await?
-    } else {
-        transcript.raw_text.clone()
-    };
-    let rewrite_ms = if should_rewrite {
-        elapsed_ms(rewrite_start)
-    } else {
-        0
-    };
-    let total_ms = elapsed_ms(total_start);
-
     let id = Uuid::new_v4();
-    let timings = Timings {
-        transcription_ms,
-        rewrite_ms,
-        total_ms,
-    };
-    let job = DictationJob {
+    let mut job = DictationJob {
         id,
         created_at: Utc::now(),
+        mode: DictationMode::Standard,
         profile: profile.id().to_string(),
         language: language.clone(),
         raw_text: transcript.raw_text.clone(),
-        final_text: final_text.clone(),
-        timings: timings.clone(),
+        final_text: transcript.raw_text,
+        cleanup: CleanupOutcome::Pending,
+        delivery_status: DeliveryStatus::Pending,
+        timings: Timings {
+            transcription_ms,
+            rewrite_ms: 0,
+            total_ms: elapsed_ms(total_start),
+        },
         client_name: form
             .client_metadata
             .as_ref()
@@ -99,12 +92,45 @@ pub async fn dictate(
     };
     state.history.insert(&job).await?;
 
+    let should_rewrite = state.config.rewrite.enabled && form.rewrite.unwrap_or(true);
+    let rewrite_start = Instant::now();
+    if should_rewrite {
+        match state.rewrite.rewrite(&job.raw_text, profile).await {
+            Ok(final_text) => {
+                job.final_text = final_text;
+                job.cleanup = CleanupOutcome::Applied;
+            }
+            Err(error) => {
+                job.final_text.clone_from(&job.raw_text);
+                job.cleanup = CleanupOutcome::Failed(RewriteErrorCode::from(&error));
+            }
+        }
+        job.timings.rewrite_ms = elapsed_ms(rewrite_start);
+    } else {
+        job.cleanup = CleanupOutcome::Skipped;
+    }
+    job.timings.total_ms = elapsed_ms(total_start);
+
+    if !state.history.update_processing(&job).await? {
+        return Err(HistoryError::NotFound.into());
+    }
+
+    let timings = Timings {
+        transcription_ms,
+        rewrite_ms: job.timings.rewrite_ms,
+        total_ms: job.timings.total_ms,
+    };
+
     Ok(Json(DictateResponse {
         id,
-        raw_text: transcript.raw_text,
-        final_text,
-        profile: profile.id().to_string(),
+        mode: job.mode,
+        raw_text: job.raw_text,
+        final_text: job.final_text,
+        profile: job.profile,
         language,
+        cleanup_status: job.cleanup.status(),
+        rewrite_error_code: job.cleanup.error_code(),
+        delivery_status: job.delivery_status,
         timings,
     }))
 }
@@ -131,7 +157,10 @@ async fn parse_multipart(
                 if !is_supported_content_type(&content_type) {
                     return Err(AudioError::UnsupportedFormat.into());
                 }
-                let temp_dir = tempfile::tempdir().map_err(|_| ApiError::Internal)?;
+                let temp_dir = tokio::task::spawn_blocking(tempfile::tempdir)
+                    .await
+                    .map_err(|_| ApiError::Internal)?
+                    .map_err(|_| ApiError::Internal)?;
                 let input_path = temp_dir.path().join(format!(
                     "upload.{}",
                     extension_for_content_type(&content_type)
