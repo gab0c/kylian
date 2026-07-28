@@ -89,16 +89,16 @@ private struct FloatingPillView: View {
         switch model.state {
         case .idle:
             EmptyView()
-        case .recording(let feedback):
-            Image(systemName: "mic.fill")
+        case .recording(let feedback, let mode):
+            Image(systemName: mode.recordingSystemImage)
                 .foregroundStyle(.red)
             WaveformView(levels: feedback.levels)
                 .frame(maxWidth: .infinity)
             Text(feedback.elapsed.durationText)
                 .font(.system(.callout, design: .monospaced).weight(.medium))
                 .monospacedDigit()
-        case .processing:
-            ProcessingGlyph()
+        case .processing(let mode):
+            ProcessingGlyph(mode: mode)
                 .frame(maxWidth: .infinity)
         case .inserted:
             Image(systemName: "checkmark.circle.fill")
@@ -130,6 +130,12 @@ private struct FloatingPillView: View {
                 .foregroundStyle(.secondary)
             Text("Cancelled")
                 .font(.callout.weight(.medium))
+        case .composeFailed(let message):
+            Image(systemName: DictationMode.aiCompose.recordingSystemImage)
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.callout.weight(.medium))
+                .lineLimit(2)
         case .fatalFailure(let message):
             Image(systemName: "exclamationmark.circle")
                 .foregroundStyle(.orange)
@@ -140,11 +146,32 @@ private struct FloatingPillView: View {
     }
 }
 
+private extension DictationMode {
+    var recordingSystemImage: String {
+        switch self {
+        case .standard:
+            "mic.fill"
+        case .aiCompose:
+            "square.and.pencil"
+        }
+    }
+
+    var processingSystemImage: String {
+        switch self {
+        case .standard:
+            "waveform"
+        case .aiCompose:
+            "square.and.pencil"
+        }
+    }
+}
+
 private struct ProcessingGlyph: View {
+    let mode: DictationMode
     @State private var isPulsing = false
 
     var body: some View {
-        Image(systemName: "waveform")
+        Image(systemName: mode.processingSystemImage)
             .font(.title2.weight(.semibold))
             .foregroundStyle(.tint)
             .scaleEffect(isPulsing ? 1.08 : 0.92)

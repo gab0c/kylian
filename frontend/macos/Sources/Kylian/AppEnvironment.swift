@@ -8,6 +8,7 @@ final class KylianAppEnvironment: ObservableObject {
     let permissions: PermissionController
     let coordinator: DictationCoordinator
     let viewModel: AppViewModel
+    let ollamaServer: OllamaServerController
 
     private var hasStarted = false
 
@@ -33,7 +34,11 @@ final class KylianAppEnvironment: ObservableObject {
                 accessibilityAuthorization: accessibilityAuthorization
             )
         )
-        let api = DictationAPI(baseURL: Self.backendURL())
+        let api = DictationAPI(
+            baseURL: Self.backendURL(),
+            modelSelection: preferences
+        )
+        let ollamaServer = OllamaServerController()
         let insertion = TextInsertionService(
             directInserter: AccessibilityTextInserter(),
             pasteboard: SystemPasteboard(),
@@ -58,6 +63,7 @@ final class KylianAppEnvironment: ObservableObject {
         self.audioInputDevices = audioInputDevices
         self.permissions = permissions
         self.coordinator = coordinator
+        self.ollamaServer = ollamaServer
         let viewModel = AppViewModel(api: api, preferences: preferences)
         self.viewModel = viewModel
 
@@ -67,8 +73,8 @@ final class KylianAppEnvironment: ObservableObject {
             }
         }
 
-        preferences.onShortcutEvent = { [weak coordinator] event in
-            coordinator?.handleShortcutEvent(event)
+        preferences.onShortcutEvent = { [weak coordinator] action, event in
+            coordinator?.handleShortcutEvent(event, action: action)
         }
         _ = preferences.startShortcutService()
     }
@@ -80,6 +86,10 @@ final class KylianAppEnvironment: ObservableObject {
         hasStarted = true
         permissions.requestAccessibilityAccessIfNeeded()
         _ = preferences.startShortcutService()
+        await ollamaServer.refresh()
+        if ollamaServer.state == .running, ollamaServer.modelsErrorMessage == nil {
+            _ = preferences.selectAvailableAIModel(from: ollamaServer.models)
+        }
         await viewModel.refreshAll()
     }
 
@@ -141,21 +151,35 @@ extension KylianPreferencesController: DictationSettingsProviding {
     }
 }
 
+extension KylianPreferencesController: AIModelSelectionProviding {}
+
 @MainActor
 private final class UnavailableGlobalShortcutService: GlobalShortcutRegistering {
     private let underlyingError: Error
 
-    private(set) var configuredShortcut: KeyboardShortcut?
-    private(set) var activeShortcut: KeyboardShortcut?
     private(set) var isPaused = true
-    var eventHandler: ((GlobalShortcutEvent) -> Void)?
+    var eventHandler: ((KylianShortcutAction, GlobalShortcutEvent) -> Void)?
 
     init(error: Error) {
         underlyingError = error
     }
 
-    func replaceShortcut(_ shortcut: KeyboardShortcut) throws {
+    func configuredShortcut(for action: KylianShortcutAction) -> KeyboardShortcut? {
+        nil
+    }
+
+    func activeShortcut(for action: KylianShortcutAction) -> KeyboardShortcut? {
+        nil
+    }
+
+    func replaceShortcut(_ shortcut: KeyboardShortcut, for action: KylianShortcutAction) throws {
         throw underlyingError
+    }
+
+    func setActionSuspended(_ suspended: Bool, for action: KylianShortcutAction) throws {
+        if !suspended {
+            throw underlyingError
+        }
     }
 
     func setPaused(_ isPaused: Bool) throws {
@@ -166,7 +190,6 @@ private final class UnavailableGlobalShortcutService: GlobalShortcutRegistering 
     }
 
     func unregister() throws {
-        activeShortcut = nil
         isPaused = true
     }
 }

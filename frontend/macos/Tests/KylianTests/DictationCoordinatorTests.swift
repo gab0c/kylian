@@ -200,7 +200,7 @@ struct DictationCoordinatorTests {
             Issue.record("Expected the pill to enter recording first")
             return
         }
-        let processingIndex = fixture.pill.states.firstIndex(of: .processing)
+        let processingIndex = fixture.pill.states.firstIndex(of: .processing(.standard))
         let insertedIndex = fixture.pill.states.firstIndex(of: .inserted)
         #expect(processingIndex != nil)
         #expect(insertedIndex != nil)
@@ -302,7 +302,7 @@ struct DictationCoordinatorTests {
     }
 
     @Test
-    func cleanupPreferenceAndRememberedProfileAreSent() async {
+    func standardDictationSendsTheProfileWithoutAnAIRewriteToggle() async {
         let fixture = Fixture(profileID: "happy", cleanupEnabled: false)
         fixture.clock.now = 1
         await fixture.coordinator.shortcutPressed()
@@ -311,7 +311,59 @@ struct DictationCoordinatorTests {
         await fixture.coordinator.shortcutReleased()
 
         #expect(fixture.api.lastProfile == "happy")
-        #expect(fixture.api.lastRewrite == false)
+    }
+
+    @Test
+    func aiComposeUsesItsOwnSubmissionAndInsertsOnlyTheGeneratedResult() async {
+        let fixture = Fixture(
+            profileID: "formal",
+            composeStatus: .applied
+        )
+        fixture.clock.now = 1
+
+        await fixture.coordinator.shortcutPressed(action: .aiCompose)
+        fixture.clock.now = 1.25
+        await fixture.coordinator.shortcutReleased(action: .aiCompose)
+
+        #expect(fixture.api.lastSubmission == .aiCompose)
+        #expect(fixture.delivery.receivedText == "composed text")
+        #expect(fixture.coordinator.state == .inserted)
+        #expect(fixture.historyChangeCount == 1)
+        #expect(fixture.pill.states.contains(.processing(.aiCompose)))
+    }
+
+    @Test
+    func disabledAIComposeDoesNotStartRecording() async {
+        let fixture = Fixture(cleanupEnabled: false)
+
+        await fixture.coordinator.shortcutPressed(action: .aiCompose)
+
+        #expect(fixture.audio.startCount == 0)
+        #expect(fixture.api.dictateCount == 0)
+        #expect(fixture.delivery.calls == 0)
+        #expect(fixture.coordinator.state == .idle)
+    }
+
+    @Test
+    func composeFailureInsertsNothingAndReportsHistoryRecovery() async {
+        let fixture = Fixture(
+            composeStatus: .failed,
+            composeErrorCode: .ollamaUnavailable
+        )
+        fixture.clock.now = 1
+
+        await fixture.coordinator.shortcutPressed(action: .aiCompose)
+        fixture.clock.now = 1.25
+        await fixture.coordinator.shortcutReleased(action: .aiCompose)
+
+        guard case .composeFailed(let message) = fixture.coordinator.state else {
+            Issue.record("Expected a typed Compose failure state")
+            return
+        }
+        #expect(message.contains("Nothing was inserted"))
+        #expect(fixture.delivery.calls == 0)
+        #expect(fixture.api.reportedStatuses.isEmpty)
+        #expect(fixture.historyChangeCount == 1)
     }
 
     private func waitUntil(
@@ -344,12 +396,16 @@ private final class Fixture {
         deliveryReportFails: Bool = false,
         dictateFails: Bool = false,
         profileID: String = "default",
-        cleanupEnabled: Bool = true
+        cleanupEnabled: Bool = true,
+        composeStatus: ComposeStatus? = nil,
+        composeErrorCode: ComposeErrorCode? = nil
     ) {
         api = FakeDictationAPI(
             cleanupStatus: cleanupStatus,
             deliveryReportFails: deliveryReportFails,
-            dictateFails: dictateFails
+            dictateFails: dictateFails,
+            composeStatus: composeStatus,
+            composeErrorCode: composeErrorCode
         )
         delivery = FakeTextDelivery(result: deliveryResult)
         settings = FakeDictationSettings(
@@ -478,21 +534,33 @@ private final class FakeAudioCapture: AudioCapturing {
 @MainActor
 private final class FakeDictationAPI: DictationAPIClient {
     let cleanupStatus: CleanupStatus
+    let composeStatus: ComposeStatus?
+    let composeErrorCode: ComposeErrorCode?
     let deliveryReportFails: Bool
     let dictateFails: Bool
     private(set) var dictateCount = 0
-    private(set) var lastProfile: String?
-    private(set) var lastRewrite: Bool?
+    private(set) var lastSubmission: DictationSubmission?
     private(set) var reportedStatuses: [DeliveryStatus] = []
+
+    var lastProfile: String? {
+        guard case .standard(let profileID) = lastSubmission else {
+            return nil
+        }
+        return profileID
+    }
 
     init(
         cleanupStatus: CleanupStatus,
         deliveryReportFails: Bool,
-        dictateFails: Bool
+        dictateFails: Bool,
+        composeStatus: ComposeStatus? = nil,
+        composeErrorCode: ComposeErrorCode? = nil
     ) {
         self.cleanupStatus = cleanupStatus
         self.deliveryReportFails = deliveryReportFails
         self.dictateFails = dictateFails
+        self.composeStatus = composeStatus
+        self.composeErrorCode = composeErrorCode
     }
 
     func health() async throws -> HealthResponse {
@@ -517,28 +585,46 @@ private final class FakeDictationAPI: DictationAPIClient {
 
     func dictate(
         audioURL: URL,
-        profile: String,
-        language: String,
-        rewrite: Bool
+        submission: DictationSubmission,
+        language: String
     ) async throws -> DictateResponse {
         dictateCount += 1
-        lastProfile = profile
-        lastRewrite = rewrite
+        lastSubmission = submission
         if dictateFails {
             throw TestError.dictationFailed
         }
-        return DictateResponse(
-            id: UUID(),
-            rawText: "raw text",
-            finalText: cleanupStatus == .failed ? "raw text" : "final text",
-            mode: .standard,
-            profile: profile,
-            language: language,
-            cleanupStatus: cleanupStatus,
-            rewriteErrorCode: cleanupStatus == .failed ? .ollamaUnavailable : nil,
-            deliveryStatus: .pending,
-            timings: Timings(transcriptionMs: 1, rewriteMs: 1, totalMs: 2)
-        )
+        switch submission {
+        case .standard(let profileID):
+            return DictateResponse(
+                id: UUID(),
+                rawText: "raw text",
+                finalText: cleanupStatus == .failed ? "raw text" : "final text",
+                mode: .standard,
+                profile: profileID,
+                language: language,
+                cleanupStatus: cleanupStatus,
+                rewriteErrorCode: cleanupStatus == .failed ? .ollamaUnavailable : nil,
+                composeStatus: nil,
+                composeErrorCode: nil,
+                deliveryStatus: .pending,
+                timings: Timings(transcriptionMs: 1, rewriteMs: 1, totalMs: 2)
+            )
+        case .aiCompose:
+            return DictateResponse(
+                id: UUID(),
+                rawText: "raw request",
+                finalText: composeStatus == .failed ? "" : "composed text",
+                mode: .aiCompose,
+                profile: "",
+                language: language,
+                cleanupStatus: .skipped,
+                rewriteErrorCode: nil,
+                composeStatus: composeStatus,
+                composeErrorCode: composeErrorCode,
+                deliveryStatus: .pending,
+                timings: Timings(transcriptionMs: 1, rewriteMs: 1, totalMs: 2)
+            )
+        }
     }
 
     func updateDelivery(
@@ -550,6 +636,10 @@ private final class FakeDictationAPI: DictationAPIClient {
             throw TestError.deliveryReportFailed
         }
         return DeliveryUpdateResponse(id: id, deliveryStatus: status)
+    }
+
+    func regenerateHistory(id: UUID, editedText: String?, profile: String?) async throws -> HistoryDetail {
+        throw TestError.notImplemented
     }
 }
 

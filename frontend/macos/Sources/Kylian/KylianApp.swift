@@ -12,7 +12,8 @@ struct KylianApp: App {
                 viewModel: environment.viewModel,
                 preferences: environment.preferences,
                 audioInputDevices: environment.audioInputDevices,
-                permissions: environment.permissions
+                permissions: environment.permissions,
+                ollamaServer: environment.ollamaServer
             )
             .task {
                 await environment.start()
@@ -40,7 +41,8 @@ struct KylianApp: App {
                 viewModel: environment.viewModel,
                 preferences: environment.preferences,
                 audioInputDevices: environment.audioInputDevices,
-                permissions: environment.permissions
+                permissions: environment.permissions,
+                ollamaServer: environment.ollamaServer
             )
             .frame(width: 640, height: 560)
             .task {
@@ -60,6 +62,7 @@ private struct KylianMenuBarView: View {
     @ObservedObject var environment: KylianAppEnvironment
     @ObservedObject private var preferences: KylianPreferencesController
     @ObservedObject private var viewModel: AppViewModel
+    @ObservedObject private var ollamaServer: OllamaServerController
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -67,6 +70,7 @@ private struct KylianMenuBarView: View {
         self.environment = environment
         preferences = environment.preferences
         viewModel = environment.viewModel
+        ollamaServer = environment.ollamaServer
     }
 
     var body: some View {
@@ -75,9 +79,7 @@ private struct KylianMenuBarView: View {
         }
 
         Menu("Active Profile: \(viewModel.effectiveProfileName)") {
-            if !preferences.isCleanupEnabled {
-                Text("Raw")
-            } else if viewModel.profiles.isEmpty {
+            if viewModel.profiles.isEmpty {
                 Text(
                     viewModel.backendAvailability == .unreachable
                         ? "Unavailable — backend offline"
@@ -99,6 +101,28 @@ private struct KylianMenuBarView: View {
         }
 
         Text("Engine: \(engineStatus)")
+
+        Text("Ollama: \(ollamaServer.state.title)")
+
+        if ollamaServer.canStart {
+            Button("Start Ollama") {
+                Task {
+                    await ollamaServer.start()
+                    if ollamaServer.state == .running, ollamaServer.modelsErrorMessage == nil {
+                        _ = preferences.selectAvailableAIModel(from: ollamaServer.models)
+                    }
+                    await viewModel.refreshHealth()
+                }
+            }
+        }
+
+        if preferences.shortcutsPaused {
+            Text("AI Compose: Paused with shortcuts")
+        } else if preferences.isCleanupEnabled {
+            Text("AI Compose: Ready (\(preferences.aiComposeShortcut.displayString))")
+        } else {
+            Text("AI Compose: Unavailable while local AI is off")
+        }
 
         if viewModel.backendAvailability == .unreachable {
             Text("Can't reach the backend. Start it with scripts/dev.sh.")

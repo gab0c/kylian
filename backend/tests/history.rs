@@ -1,7 +1,8 @@
 use chrono::Utc;
 use local_dictation_backend::history::{
-    preview_text, CleanupOutcome, DeliveryOutcome, DeliveryStatus, DictationJob, DictationMode,
-    HistoryPage, HistoryRepository, RewriteErrorCode, SqliteHistoryRepository, Timings,
+    preview_text, CleanupOutcome, ComposeErrorCode, ComposeOutcome, DeliveryOutcome,
+    DeliveryStatus, DictationJob, DictationMode, HistoryPage, HistoryRepository, RewriteErrorCode,
+    SqliteHistoryRepository, Timings,
 };
 use sqlx::{migrate::Migrator, sqlite::SqliteConnectOptions, SqlitePool};
 use uuid::Uuid;
@@ -65,7 +66,7 @@ async fn fresh_database_applies_migrations_and_round_trips_full_lifecycle() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(applied_migrations, 2);
+    assert_eq!(applied_migrations, 3);
     pool.close().await;
 }
 
@@ -151,16 +152,177 @@ async fn existing_0001_database_is_upgraded_without_losing_legacy_rows() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied_after_upgrade, vec![1, 2]);
+    assert_eq!(applied_after_upgrade, vec![1, 2, 3]);
     pool.close().await;
 
     let reopened = SqliteHistoryRepository::connect(path.to_str().unwrap())
         .await
         .unwrap();
+    let legacy = reopened.get(raw_id).await.unwrap().unwrap();
+    assert_eq!(legacy.revision_group_id, raw_id);
+    assert_eq!(legacy.parent_job_id, None);
+    assert_eq!(legacy.version, 1);
+    assert_eq!(legacy.compose, None);
+    assert_eq!(legacy.cleanup, CleanupOutcome::Skipped);
+}
+
+async fn fresh_repo() -> (tempfile::TempDir, SqliteHistoryRepository) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite3");
+    let repo = SqliteHistoryRepository::connect(path.to_str().unwrap())
+        .await
+        .unwrap();
+    (dir, repo)
+}
+
+#[tokio::test]
+async fn compose_outcome_round_trips_with_failure_code() {
+    let (_dir, repo) = fresh_repo().await;
+    let mut job = pending_job("turn this into a list: milk, eggs");
+    job.mode = DictationMode::AiCompose;
+    job.profile = String::new();
+    job.final_text = String::new();
+    job.cleanup = CleanupOutcome::Skipped;
+    job.compose = Some(ComposeOutcome::Pending);
+    repo.insert(&job).await.unwrap();
+
+    let pending = repo.get(job.id).await.unwrap().unwrap();
+    assert_eq!(pending.mode, DictationMode::AiCompose);
+    assert_eq!(pending.compose, Some(ComposeOutcome::Pending));
+
+    job.compose = Some(ComposeOutcome::Failed(ComposeErrorCode::ComposeTimeout));
+    assert!(repo.update_processing(&job).await.unwrap());
+
+    let fetched = repo.get(job.id).await.unwrap().unwrap();
+    assert_eq!(fetched.raw_text, "turn this into a list: milk, eggs");
+    assert_eq!(fetched.final_text, "");
     assert_eq!(
-        reopened.get(raw_id).await.unwrap().unwrap().cleanup,
-        CleanupOutcome::Skipped
+        fetched.compose,
+        Some(ComposeOutcome::Failed(ComposeErrorCode::ComposeTimeout))
     );
+}
+
+#[tokio::test]
+async fn linked_versions_list_in_order_and_original_survives_version_deletion() {
+    let (_dir, repo) = fresh_repo().await;
+    let original = pending_job("original raw");
+    repo.insert(&original).await.unwrap();
+
+    let mut second = pending_job("edited raw");
+    second.revision_group_id = original.revision_group_id;
+    second.parent_job_id = Some(original.id);
+    second.version = 2;
+    repo.insert(&second).await.unwrap();
+
+    let mut third = pending_job("third raw");
+    third.revision_group_id = original.revision_group_id;
+    third.parent_job_id = Some(second.id);
+    third.version = 3;
+    repo.insert(&third).await.unwrap();
+
+    let versions = repo
+        .list_versions(original.revision_group_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        versions.iter().map(|job| job.id).collect::<Vec<_>>(),
+        [original.id, second.id, third.id]
+    );
+    assert_eq!(
+        versions.iter().map(|job| job.version).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+
+    let page = repo
+        .list(HistoryPage {
+            limit: 10,
+            offset: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].job.id, third.id);
+    assert_eq!(page.items[0].version_count, 3);
+
+    // Deleting a later version preserves the original and reorders the latest.
+    assert!(repo.delete(third.id).await.unwrap());
+    let versions = repo
+        .list_versions(original.revision_group_id)
+        .await
+        .unwrap();
+    assert_eq!(versions.len(), 2);
+    let page = repo
+        .list(HistoryPage {
+            limit: 10,
+            offset: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].job.id, second.id);
+    assert_eq!(page.items[0].version_count, 2);
+
+    // Deleting the original keeps later versions valid in the same group.
+    assert!(repo.delete(original.id).await.unwrap());
+    let versions = repo
+        .list_versions(original.revision_group_id)
+        .await
+        .unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].id, second.id);
+    let page = repo
+        .list(HistoryPage {
+            limit: 10,
+            offset: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].job.id, second.id);
+}
+
+#[tokio::test]
+async fn list_paginates_revision_groups_not_versions() {
+    let (_dir, repo) = fresh_repo().await;
+    let mut jobs = Vec::new();
+    for index in 0..3 {
+        let job = pending_job(&format!("group {index}"));
+        repo.insert(&job).await.unwrap();
+        jobs.push(job);
+    }
+    let mut regenerated = pending_job("group 0 edited");
+    regenerated.revision_group_id = jobs[0].revision_group_id;
+    regenerated.parent_job_id = Some(jobs[0].id);
+    regenerated.version = 2;
+    repo.insert(&regenerated).await.unwrap();
+
+    let first_page = repo
+        .list(HistoryPage {
+            limit: 2,
+            offset: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(first_page.total, 3);
+    assert_eq!(first_page.items.len(), 2);
+
+    let second_page = repo
+        .list(HistoryPage {
+            limit: 2,
+            offset: 2,
+        })
+        .await
+        .unwrap();
+    assert_eq!(second_page.items.len(), 1);
+
+    let all: std::collections::BTreeSet<_> = first_page
+        .items
+        .iter()
+        .chain(second_page.items.iter())
+        .map(|item| item.job.id)
+        .collect();
+    assert_eq!(all.len(), 3);
+    assert!(all.contains(&regenerated.id));
 }
 
 #[test]
@@ -172,8 +334,9 @@ fn preview_is_unicode_safe() {
 }
 
 fn pending_job(text: &str) -> DictationJob {
+    let id = Uuid::new_v4();
     DictationJob {
-        id: Uuid::new_v4(),
+        id,
         created_at: Utc::now(),
         mode: DictationMode::Standard,
         profile: "default".to_string(),
@@ -181,6 +344,7 @@ fn pending_job(text: &str) -> DictationJob {
         raw_text: text.to_string(),
         final_text: text.to_string(),
         cleanup: CleanupOutcome::Pending,
+        compose: None,
         delivery_status: DeliveryStatus::Pending,
         timings: Timings {
             transcription_ms: 1,
@@ -189,6 +353,9 @@ fn pending_job(text: &str) -> DictationJob {
         },
         client_name: Some("test".to_string()),
         client_platform: Some("test-os".to_string()),
+        revision_group_id: id,
+        parent_job_id: None,
+        version: 1,
     }
 }
 

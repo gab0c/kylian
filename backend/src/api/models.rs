@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use crate::{
     history::{
-        preview_text, CleanupStatus, DeliveryOutcome, DeliveryStatus, DictationJob, DictationMode,
-        RewriteErrorCode, Timings,
+        preview_text, CleanupStatus, ComposeErrorCode, ComposeStatus, DeliveryOutcome,
+        DeliveryStatus, DictationJob, DictationMode, HistoryListItem, RewriteErrorCode, Timings,
     },
     profiles::Profile,
 };
@@ -44,8 +44,29 @@ pub struct DictateResponse {
     pub language: String,
     pub cleanup_status: CleanupStatus,
     pub rewrite_error_code: Option<RewriteErrorCode>,
+    pub compose_status: Option<ComposeStatus>,
+    pub compose_error_code: Option<ComposeErrorCode>,
     pub delivery_status: DeliveryStatus,
     pub timings: Timings,
+}
+
+impl From<DictationJob> for DictateResponse {
+    fn from(job: DictationJob) -> Self {
+        Self {
+            id: job.id,
+            mode: job.mode,
+            raw_text: job.raw_text,
+            final_text: job.final_text,
+            profile: job.profile,
+            language: job.language,
+            cleanup_status: job.cleanup.status(),
+            rewrite_error_code: job.cleanup.error_code(),
+            compose_status: job.compose.map(|outcome| outcome.status()),
+            compose_error_code: job.compose.and_then(|outcome| outcome.error_code()),
+            delivery_status: job.delivery_status,
+            timings: job.timings,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -97,9 +118,21 @@ pub struct HistorySummaryResponse {
     pub text_preview: String,
     pub cleanup_status: CleanupStatus,
     pub rewrite_error_code: Option<RewriteErrorCode>,
+    pub compose_status: Option<ComposeStatus>,
+    pub compose_error_code: Option<ComposeErrorCode>,
     pub delivery_status: DeliveryStatus,
     pub timings: Timings,
     pub client_metadata: Option<ClientMetadata>,
+    pub revision_group_id: Uuid,
+    pub version: u32,
+    pub version_count: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HistoryVersionResponse {
+    pub id: Uuid,
+    pub version: u32,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,15 +146,29 @@ pub struct HistoryDetailResponse {
     pub final_text: String,
     pub cleanup_status: CleanupStatus,
     pub rewrite_error_code: Option<RewriteErrorCode>,
+    pub compose_status: Option<ComposeStatus>,
+    pub compose_error_code: Option<ComposeErrorCode>,
     pub delivery_status: DeliveryStatus,
     pub timings: Timings,
     pub client_metadata: Option<ClientMetadata>,
+    pub revision_group_id: Uuid,
+    pub parent_job_id: Option<Uuid>,
+    pub version: u32,
+    pub versions: Vec<HistoryVersionResponse>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeliveryUpdateRequest {
     pub status: DeliveryOutcome,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegenerateRequest {
+    pub edited_text: Option<String>,
+    pub profile: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,28 +188,43 @@ pub fn client_metadata_from_job(job: &DictationJob) -> Option<ClientMetadata> {
     }
 }
 
-impl From<DictationJob> for HistorySummaryResponse {
-    fn from(job: DictationJob) -> Self {
+impl From<HistoryListItem> for HistorySummaryResponse {
+    fn from(item: HistoryListItem) -> Self {
+        let job = item.job;
         let client_metadata = client_metadata_from_job(&job);
+        let text_preview = preview_text(job.preview_basis());
         Self {
             id: job.id,
             created_at: job.created_at,
             mode: job.mode,
             profile: job.profile,
             language: job.language,
-            text_preview: preview_text(&job.final_text),
+            text_preview,
             cleanup_status: job.cleanup.status(),
             rewrite_error_code: job.cleanup.error_code(),
+            compose_status: job.compose.map(|outcome| outcome.status()),
+            compose_error_code: job.compose.and_then(|outcome| outcome.error_code()),
             delivery_status: job.delivery_status,
             timings: job.timings,
             client_metadata,
+            revision_group_id: job.revision_group_id,
+            version: job.version,
+            version_count: item.version_count,
         }
     }
 }
 
-impl From<DictationJob> for HistoryDetailResponse {
-    fn from(job: DictationJob) -> Self {
+impl HistoryDetailResponse {
+    pub fn from_job(job: DictationJob, versions: Vec<DictationJob>) -> Self {
         let client_metadata = client_metadata_from_job(&job);
+        let versions = versions
+            .into_iter()
+            .map(|version| HistoryVersionResponse {
+                id: version.id,
+                version: version.version,
+                created_at: version.created_at,
+            })
+            .collect();
         Self {
             id: job.id,
             created_at: job.created_at,
@@ -173,9 +235,15 @@ impl From<DictationJob> for HistoryDetailResponse {
             final_text: job.final_text,
             cleanup_status: job.cleanup.status(),
             rewrite_error_code: job.cleanup.error_code(),
+            compose_status: job.compose.map(|outcome| outcome.status()),
+            compose_error_code: job.compose.and_then(|outcome| outcome.error_code()),
             delivery_status: job.delivery_status,
             timings: job.timings,
             client_metadata,
+            revision_group_id: job.revision_group_id,
+            parent_job_id: job.parent_job_id,
+            version: job.version,
+            versions,
         }
     }
 }

@@ -14,8 +14,10 @@ struct KylianPreferencesTests {
         )
 
         #expect(controller.standardDictationShortcut == .standardDictationDefault)
+        #expect(controller.aiComposeShortcut == .aiComposeDefault)
         #expect(controller.activeProfileID == "default")
         #expect(controller.isCleanupEnabled)
+        #expect(controller.selectedAIModel == nil)
         #expect(controller.inputDeviceUID == nil)
     }
 
@@ -74,6 +76,29 @@ struct KylianPreferencesTests {
 
     @Test
     @MainActor
+    func testSelectedAIModelPersistsAndFallsBackToAnInstalledModel() {
+        let store = InMemoryPreferencesStore()
+        let controller = KylianPreferencesController(
+            store: store,
+            shortcutRegistrar: FakeGlobalShortcutRegistrar()
+        )
+
+        #expect(controller.setSelectedAIModel("llama3.2:3b"))
+        #expect(controller.selectedAIModel == "llama3.2:3b")
+        #expect(
+            controller.selectAvailableAIModel(
+                from: [
+                    OllamaModel(name: "llama3.2:1b", size: 1),
+                    OllamaModel(name: "qwen2.5:7b", size: 7)
+                ]
+            )
+        )
+        #expect(controller.selectedAIModel == "qwen2.5:7b")
+        #expect(store.storedPreferences.selectedAIModel == "qwen2.5:7b")
+    }
+
+    @Test
+    @MainActor
     func testReenablingCleanupRestoresRememberedProfile() {
         let controller = KylianPreferencesController(
             store: InMemoryPreferencesStore(),
@@ -123,6 +148,69 @@ struct KylianPreferencesTests {
 
     @Test
     @MainActor
+    func testAIComposeShortcutIsIndependentAndCanBeReset() {
+        let customShortcut = KeyboardShortcut(
+            keyCode: 40,
+            modifiers: [.command, .shift]
+        )
+        let store = InMemoryPreferencesStore()
+        let registrar = FakeGlobalShortcutRegistrar()
+        let controller = KylianPreferencesController(
+            store: store,
+            shortcutRegistrar: registrar
+        )
+
+        #expect(controller.startShortcutService())
+        #expect(controller.updateAIComposeShortcut(customShortcut))
+        #expect(controller.aiComposeShortcut == customShortcut)
+        #expect(controller.standardDictationShortcut == .standardDictationDefault)
+        #expect(registrar.activeShortcut(for: .aiCompose) == customShortcut)
+
+        #expect(controller.resetAIComposeShortcut())
+        #expect(controller.aiComposeShortcut == .aiComposeDefault)
+        #expect(store.storedPreferences.aiComposeShortcut == .aiComposeDefault)
+    }
+
+    @Test
+    @MainActor
+    func testAIComposeShortcutConflictsWithStandardDictation() {
+        let store = InMemoryPreferencesStore()
+        let registrar = FakeGlobalShortcutRegistrar()
+        let controller = KylianPreferencesController(
+            store: store,
+            shortcutRegistrar: registrar
+        )
+        #expect(controller.startShortcutService())
+
+        #expect(!controller.updateAIComposeShortcut(.standardDictationDefault))
+        #expect(controller.aiComposeShortcut == .aiComposeDefault)
+        #expect(
+            controller.errorMessage?.contains("Standard Dictation") == true
+        )
+    }
+
+    @Test
+    @MainActor
+    func testDisablingAIOnlySuspendsComposeAndReenablingRestoresIt() {
+        let registrar = FakeGlobalShortcutRegistrar()
+        let controller = KylianPreferencesController(
+            store: InMemoryPreferencesStore(),
+            shortcutRegistrar: registrar
+        )
+        #expect(controller.startShortcutService())
+
+        #expect(controller.setCleanupEnabled(false))
+        #expect(!controller.isAIComposeAvailable)
+        #expect(registrar.activeShortcut(for: .aiCompose) == nil)
+        #expect(controller.aiComposeShortcut == .aiComposeDefault)
+
+        #expect(controller.setCleanupEnabled(true))
+        #expect(controller.isAIComposeAvailable)
+        #expect(registrar.activeShortcut(for: .aiCompose) == .aiComposeDefault)
+    }
+
+    @Test
+    @MainActor
     func testRegistrationFailureKeepsPreviousShortcutAndPersistence() {
         let store = InMemoryPreferencesStore()
         let registrar = FakeGlobalShortcutRegistrar()
@@ -168,7 +256,12 @@ struct KylianPreferencesTests {
         #expect(registrar.activeShortcut == .standardDictationDefault)
         #expect(
             registrar.replacementAttempts
-                == [.standardDictationDefault, candidate, .standardDictationDefault]
+                == [
+                    .standardDictationDefault,
+                    .aiComposeDefault,
+                    candidate,
+                    .standardDictationDefault
+                ]
         )
     }
 

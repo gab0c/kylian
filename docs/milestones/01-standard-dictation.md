@@ -18,7 +18,7 @@ Reuse the implementation that is already present:
 
 - The Rust backend lives in `backend/`.
 - `POST /v1/dictate` already accepts multipart audio.
-- FFmpeg normalization, whisper.cpp transcription, Ollama rewriting, SQLite history, profiles, configuration, health checks, and structured API errors already exist.
+- FFmpeg normalization, whisper.cpp transcription, Ollama AI integration, SQLite history, profiles, configuration, health checks, and structured API errors already exist.
 - The macOS client lives in `frontend/macos/`.
 - `AudioRecorder`, `DictationAPI`, `AppViewModel`, API models, and an initial control-center UI already exist.
 - The current macOS rename to `Kylian` is user-owned work in progress. Preserve it. Do not undo, restage, or otherwise rewrite unrelated working-tree changes.
@@ -98,16 +98,16 @@ For this milestone, support exactly these built-in profiles:
 
 | Stable ID | Display name | Required behavior |
 | --- | --- | --- |
-| `default` | Default | Light, natural cleanup. Fix punctuation, obvious transcription issues, and unnecessary filler without changing the speaker's tone or meaning. |
-| `casual` | Casual | Relaxed conversational wording while preserving meaning. |
-| `very_casual` | Very Casual | Lowercase output with a very informal, current/zoomer tone. Do not invent slang, claims, or intent that the speaker did not express. |
-| `formal` | Formal | Polished, professional wording without adding facts. |
-| `happy` | Happy | Warm, positive, upbeat wording without changing the underlying message. |
-| `summary_notes` | Summary/Notes | Condense into a useful summary or structured notes, using bullets when appropriate. |
+| `default` | Default | Preserve the transcription without AI rewriting. |
+| `casual` | Casual | Preserve conversational wording without AI rewriting. |
+| `very_casual` | Very Casual | Lowercase the transcription locally without AI rewriting. |
+| `formal` | Formal | Preserve the transcription without AI rewriting. |
+| `happy` | Happy | Preserve the transcription without AI rewriting. |
+| `summary_notes` | Summary/Notes | Preserve the transcription without AI rewriting. |
 
 Remove the old baked-in Email, Notes, Code, and Raw profile choices. Do not implement custom profile creation yet.
 
-All rewriting profiles must share baseline rules:
+Any future AI profile operation must share baseline rules:
 
 - Preserve the speaker's meaning and intent.
 - Do not add facts.
@@ -122,33 +122,36 @@ Profile behavior:
 - The backend remains the source of truth for built-in profile IDs and descriptions.
 - The client must not duplicate prompt text.
 
-### AI cleanup and Raw mode
+### Local profile behavior and AI features
 
 Raw is a processing mode, not a selectable built-in profile.
 
-When local AI cleanup is enabled:
+Standard Dictation does not call an AI engine:
 
 - All six built-in profiles are available.
-- Standard Dictation sends the active profile and requests cleanup.
+- Standard Dictation applies the active profile locally.
+- Very Casual lowercases the transcription.
+- The other five built-in profiles preserve the transcription until a future local transform is defined.
 
-When the user disables local AI cleanup globally:
+The global local-AI preference only gates AI actions such as AI Compose and
+future AI features. Disabling it does not change Standard Dictation or hide
+the selected profile.
 
-- Kylian uses Raw mode.
-- Rewriting profiles are unavailable for selection while disabled.
-- Remember the previously active profile.
-- Restore that profile when cleanup is re-enabled.
-- The backend must skip Ollama and return the whisper.cpp transcription unchanged.
+Raw is available as an explicit processing mode:
 
-When AI cleanup is enabled but Ollama or its model is temporarily unavailable:
+- A request with `rewrite=false` skips local profile behavior and returns the
+  whisper.cpp transcription unchanged.
+- The selected profile remains available and is retained for the next
+  dictation.
 
-- Do not fail the whole dictation.
-- Return the raw transcription as `final_text`.
-- Insert or copy that raw transcription normally.
-- Briefly show "Used raw transcription."
-- Preserve the selected profile for the next dictation.
-- Save a structured rewrite failure status and safe error code in history.
+When an AI feature is enabled but Ollama or its model is temporarily unavailable:
 
-Transcription remains the essential feature. Optional cleanup must never cause a successful transcript to be lost.
+- Standard Dictation remains unaffected.
+- The AI feature returns its typed failure outcome and does not insert an
+  unusable result.
+
+Transcription remains the essential feature. Optional AI features must never
+cause a successful transcript to be lost.
 
 ### Text insertion
 
@@ -177,7 +180,8 @@ Keep platform-specific focus, Accessibility, pasteboard, and insertion code outs
 
 Audio must never be stored.
 
-Once transcription succeeds, persist the raw transcript before attempting optional cleanup. A later rewrite or insertion problem must not erase it.
+Once transcription succeeds, persist the raw transcript before applying local
+profile behavior. A later processing or insertion problem must not erase it.
 
 Every successful transcription history record must include enough structured state to distinguish:
 
@@ -185,7 +189,7 @@ Every successful transcription history record must include enough structured sta
 - Selected profile.
 - Raw transcript.
 - Final output.
-- Whether cleanup was applied, skipped, or failed.
+- Whether local profile processing was applied, skipped, or failed.
 - A safe rewrite error code when cleanup failed.
 - Whether delivery is pending, inserted, or copied to the clipboard.
 - Existing timing, language, client, and timestamp metadata.
@@ -221,13 +225,13 @@ Evolve the existing versioned API additively where practical.
 
 Required behavior:
 
-1. Generate the dictation job ID before cleanup begins.
+1. Generate the dictation job ID before local profile processing begins.
 2. After successful transcription, persist the raw transcript and an in-progress/pending state.
-3. Attempt cleanup only when requested and enabled.
-4. On cleanup success, store and return the rewritten output.
-5. On cleanup skip, store and return raw output with a skipped status.
-6. On cleanup failure, store and return raw output with a failed status and safe error code.
-7. A cleanup failure after successful transcription returns HTTP 200, not a fatal request error.
+3. Apply the selected profile locally when requested.
+4. On local processing success, store and return the transformed output.
+5. On local processing skip, store and return raw output with a skipped status.
+6. Preserve typed processing outcomes for future optional AI features.
+7. Local profile processing never depends on Ollama or its model.
 8. Include typed cleanup status in `POST /v1/dictate` and history responses.
 9. Provide a client-authored delivery-status update operation for `inserted` and `copied_to_clipboard`.
 10. Existing structured error envelopes remain the contract for fatal request, audio, and transcription failures.
@@ -294,12 +298,12 @@ Complete the work in this order. Keep the tree buildable and tests passing at ea
 - Record the current API and database behavior relevant to this milestone.
 - Define the additive dictate/history response fields and delivery update operation before implementing them.
 
-### 2. Backend profiles and resilient cleanup
+### 2. Backend profiles and local processing
 
 - Replace the baked-in profile set with the six profiles in this document.
 - Update prompt generation and profile tests.
-- Change cleanup failure after successful transcription into raw fallback.
-- Return typed cleanup outcome metadata.
+- Implement deterministic local profile behavior, including Very Casual lowercasing.
+- Return typed processing outcome metadata.
 - Ensure fatal transcription failures keep their structured error responses.
 
 ### 3. History lifecycle and migration
@@ -323,7 +327,7 @@ Complete the work in this order. Keep the tree buildable and tests passing at ea
 - Add the default shortcut and persistent customization.
 - Add Reset to Default.
 - Implement hold/release events, repeat suppression, Escape cancellation, and the short-press threshold.
-- Add the persisted global AI cleanup preference and active profile.
+- Add the persisted global local-AI feature preference and active profile.
 - Keep production recording controls out of the main window.
 
 ### 6. Dictation state machine and overlay
@@ -345,7 +349,7 @@ Complete the work in this order. Keep the tree buildable and tests passing at ea
 ### 8. Menu bar and control-center integration
 
 - Add the required menu-bar actions.
-- Wire profile selection, AI cleanup state, engine status, and Pause Shortcuts.
+- Wire profile selection, local-AI feature state, engine status, and Pause Shortcuts.
 - Update existing profile and history views for the new contract.
 - Keep unfinished future features clearly inactive rather than partially functional.
 
@@ -364,10 +368,10 @@ Add or update tests for:
 
 - The exact six built-in profile IDs.
 - Each profile's prompt instruction.
-- AI cleanup globally/request disabled.
-- Cleanup success.
-- Cleanup failure returning HTTP 200 with raw fallback.
-- Raw text persistence when cleanup fails.
+- Standard profile behavior, including Very Casual lowercasing without Ollama.
+- Explicit raw processing behavior.
+- AI feature enable/disable gating.
+- Raw text persistence before local processing.
 - Typed cleanup status in dictate and history responses.
 - Delivery-status validation and update.
 - History-disabled dictation behavior.
@@ -398,9 +402,9 @@ Test at minimum:
 - Short accidental press cancellation.
 - One submission per completed recording.
 - Profile persistence.
-- Global AI cleanup disabled behavior.
+- Global local-AI feature disabled behavior.
 - API decoding for cleanup and delivery status.
-- Cleanup failure selecting raw fallback.
+- Very Casual selecting local lowercase output.
 - Direct insertion success.
 - Clipboard fallback.
 - Prior clipboard restoration.
@@ -431,10 +435,10 @@ Complete all scenarios:
 8. Confirm the floating pill never steals focus.
 9. Confirm successful insertion restores the previous clipboard.
 10. Deny or remove insertion permission and confirm the result remains on the clipboard with "Copied to clipboard."
-11. Stop Ollama while cleanup is enabled and confirm raw text is inserted with "Used raw transcription."
-12. Confirm that raw fallback is present in history with a cleanup failure indicator and safe error code.
-13. Disable AI cleanup and confirm only Raw mode is effective while the previous profile is remembered.
-14. Re-enable AI cleanup and confirm the previous profile returns.
+11. Stop Ollama and confirm Standard Dictation remains usable without calling the AI engine; Very Casual still lowercases locally.
+12. Confirm that Standard Dictation history has no AI rewrite failure when Ollama is unavailable.
+13. Disable local AI features and confirm Standard Dictation still uses the selected profile while AI Compose is unavailable.
+14. Re-enable local AI features and confirm AI Compose becomes available again without changing the selected Standard profile.
 15. Confirm no production Record button is visible.
 16. Confirm no audio file remains after success, cancellation, or failure.
 17. Confirm normal logs do not contain transcript text.
@@ -448,9 +452,9 @@ This milestone is complete only when:
 - The floating pill communicates recording, processing, success, raw fallback, and clipboard fallback without stealing focus.
 - The result inserts at the cursor or replaces selected text.
 - Clipboard fallback is calm and recoverable.
-- A successful raw transcript survives cleanup and insertion problems.
+- A successful raw transcript survives local processing and insertion problems.
 - History exposes structured processing and delivery outcomes.
-- The six built-in profiles and global Raw mode behave as specified.
+- The six built-in profiles, local profile behavior, and explicit Raw mode behave as specified.
 - The shortcut and active preferences persist.
 - `scripts/dev.sh` provides the agreed development workflow.
 - Required Rust and Swift checks pass.

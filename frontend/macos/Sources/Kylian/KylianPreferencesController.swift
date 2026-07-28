@@ -12,10 +12,14 @@ final class KylianPreferencesController: ObservableObject {
     private let shortcutValidator: KylianShortcutValidator
     private let assignmentProvider: any KylianShortcutAssignmentsProviding
 
-    var onShortcutEvent: ((GlobalShortcutEvent) -> Void)?
+    var onShortcutEvent: ((KylianShortcutAction, GlobalShortcutEvent) -> Void)?
 
     var standardDictationShortcut: KeyboardShortcut {
         preferences.standardDictationShortcut
+    }
+
+    var aiComposeShortcut: KeyboardShortcut {
+        preferences.aiComposeShortcut
     }
 
     var activeProfileID: String {
@@ -26,15 +30,25 @@ final class KylianPreferencesController: ObservableObject {
         preferences.isCleanupEnabled
     }
 
+    var selectedAIModel: String? {
+        preferences.selectedAIModel
+    }
+
     var inputDeviceUID: String? {
         preferences.inputDeviceUID
+    }
+
+    /// AI Compose requires the local AI engine. Disabling AI makes the action
+    /// unavailable without erasing its shortcut preference.
+    var isAIComposeAvailable: Bool {
+        isCleanupEnabled && !shortcutsPaused
     }
 
     init(
         store: any KylianPreferencesStoring,
         shortcutRegistrar: any GlobalShortcutRegistering,
         shortcutValidator: KylianShortcutValidator = KylianShortcutValidator(),
-        assignmentProvider: any KylianShortcutAssignmentsProviding = MilestoneOneShortcutAssignments()
+        assignmentProvider: any KylianShortcutAssignmentsProviding = CancellationShortcutAssignments()
     ) {
         self.store = store
         self.shortcutRegistrar = shortcutRegistrar
@@ -43,20 +57,15 @@ final class KylianPreferencesController: ObservableObject {
         preferences = store.load()
         shortcutsPaused = shortcutRegistrar.isPaused
 
-        shortcutRegistrar.eventHandler = { [weak self] event in
-            self?.onShortcutEvent?(event)
+        shortcutRegistrar.eventHandler = { [weak self] action, event in
+            self?.onShortcutEvent?(action, event)
         }
     }
 
     @discardableResult
     func startShortcutService() -> Bool {
         do {
-            try shortcutValidator.validate(
-                standardDictationShortcut,
-                for: .standardDictation,
-                assignments: assignmentProvider.assignments()
-            )
-            try shortcutRegistrar.replaceShortcut(standardDictationShortcut)
+            try registerConfiguredShortcuts()
             if shortcutRegistrar.isPaused {
                 try shortcutRegistrar.setPaused(false)
             }
@@ -72,64 +81,22 @@ final class KylianPreferencesController: ObservableObject {
 
     @discardableResult
     func updateStandardDictationShortcut(_ candidate: KeyboardShortcut) -> Bool {
-        let previous = standardDictationShortcut
-
-        do {
-            try shortcutValidator.validate(
-                candidate,
-                for: .standardDictation,
-                assignments: assignmentProvider.assignments()
-            )
-        } catch {
-            errorMessage = "\(error.localizedDescription) \(previous.displayString) remains configured."
-            return false
-        }
-
-        guard candidate != previous else {
-            errorMessage = nil
-            return true
-        }
-
-        do {
-            try shortcutRegistrar.replaceShortcut(candidate)
-        } catch {
-            errorMessage = [
-                "\(candidate.displayString) could not be registered.",
-                error.localizedDescription,
-                "\(previous.displayString) remains configured and active."
-            ].joined(separator: " ")
-            return false
-        }
-
-        var proposed = preferences
-        proposed.standardDictationShortcut = candidate
-
-        do {
-            try store.save(proposed)
-        } catch {
-            let rollbackDescription: String
-            do {
-                try shortcutRegistrar.replaceShortcut(previous)
-                rollbackDescription = "\(previous.displayString) remains configured and active."
-            } catch {
-                rollbackDescription = "Reopen Kylian to restore the previous shortcut."
-            }
-            errorMessage = [
-                "Kylian could not save the new shortcut.",
-                rollbackDescription
-            ].joined(separator: " ")
-            return false
-        }
-
-        preferences = proposed
-        shortcutsPaused = shortcutRegistrar.isPaused
-        errorMessage = nil
-        return true
+        updateShortcut(candidate, for: .standardDictation)
     }
 
     @discardableResult
     func resetStandardDictationShortcut() -> Bool {
         updateStandardDictationShortcut(.standardDictationDefault)
+    }
+
+    @discardableResult
+    func updateAIComposeShortcut(_ candidate: KeyboardShortcut) -> Bool {
+        updateShortcut(candidate, for: .aiCompose)
+    }
+
+    @discardableResult
+    func resetAIComposeShortcut() -> Bool {
+        updateAIComposeShortcut(.aiComposeDefault)
     }
 
     @discardableResult
@@ -147,9 +114,61 @@ final class KylianPreferencesController: ObservableObject {
 
     @discardableResult
     func setCleanupEnabled(_ isEnabled: Bool) -> Bool {
+        guard isEnabled != preferences.isCleanupEnabled else {
+            errorMessage = nil
+            return true
+        }
+
+        do {
+            // Make the shortcut service agree before committing the setting.
+            try shortcutRegistrar.setActionSuspended(!isEnabled, for: .aiCompose)
+        } catch {
+            errorMessage = [
+                isEnabled
+                    ? "Kylian could not restore the AI Compose shortcut."
+                    : "Kylian could not suspend the AI Compose shortcut.",
+                error.localizedDescription,
+                "The previous AI setting remains active."
+            ].joined(separator: " ")
+            return false
+        }
+
         var proposed = preferences
         proposed.isCleanupEnabled = isEnabled
+        guard persist(proposed) else {
+            // Keep the shortcut state and saved preference aligned if the
+            // preferences store rejects the change.
+            try? shortcutRegistrar.setActionSuspended(isEnabled, for: .aiCompose)
+            return false
+        }
+
+        errorMessage = nil
+        return true
+    }
+
+    @discardableResult
+    func setSelectedAIModel(_ model: String?) -> Bool {
+        let normalizedModel = model?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalizedModel?.isEmpty != true else {
+            return setSelectedAIModel(nil)
+        }
+
+        var proposed = preferences
+        proposed.selectedAIModel = normalizedModel
         return persist(proposed)
+    }
+
+    @discardableResult
+    func selectAvailableAIModel(from models: [OllamaModel]) -> Bool {
+        let availableNames = Set(models.map(\.name))
+        if let selectedAIModel, availableNames.contains(selectedAIModel) {
+            return true
+        }
+        let preferredModel = models.max {
+            ($0.size ?? 0) < ($1.size ?? 0)
+        }
+        return setSelectedAIModel(preferredModel?.name)
     }
 
     @discardableResult
@@ -185,6 +204,119 @@ final class KylianPreferencesController: ObservableObject {
         }
     }
 
+    private func registerConfiguredShortcuts() throws {
+        try shortcutValidator.validate(
+            standardDictationShortcut,
+            for: .standardDictation,
+            assignments: assignments(excluding: .standardDictation)
+        )
+        try shortcutRegistrar.replaceShortcut(standardDictationShortcut, for: .standardDictation)
+
+        try shortcutValidator.validate(
+            aiComposeShortcut,
+            for: .aiCompose,
+            assignments: assignments(excluding: .aiCompose)
+        )
+        try shortcutRegistrar.replaceShortcut(aiComposeShortcut, for: .aiCompose)
+        try shortcutRegistrar.setActionSuspended(!isCleanupEnabled, for: .aiCompose)
+    }
+
+    private func updateShortcut(
+        _ candidate: KeyboardShortcut,
+        for action: KylianShortcutAction
+    ) -> Bool {
+        let previous = configuredShortcut(for: action)
+
+        do {
+            try shortcutValidator.validate(
+                candidate,
+                for: action,
+                assignments: assignments(excluding: action)
+            )
+        } catch {
+            errorMessage = "\(error.localizedDescription) \(previous.displayString) remains configured."
+            return false
+        }
+
+        guard candidate != previous else {
+            errorMessage = nil
+            return true
+        }
+
+        do {
+            try shortcutRegistrar.replaceShortcut(candidate, for: action)
+        } catch {
+            errorMessage = [
+                "\(candidate.displayString) could not be registered.",
+                error.localizedDescription,
+                "\(previous.displayString) remains configured and active."
+            ].joined(separator: " ")
+            return false
+        }
+
+        var proposed = preferences
+        switch action {
+        case .standardDictation:
+            proposed.standardDictationShortcut = candidate
+        case .aiCompose:
+            proposed.aiComposeShortcut = candidate
+        case .cancelRecording:
+            errorMessage = "The cancellation shortcut cannot be changed."
+            return false
+        }
+
+        do {
+            try store.save(proposed)
+        } catch {
+            let rollbackDescription: String
+            do {
+                try shortcutRegistrar.replaceShortcut(previous, for: action)
+                rollbackDescription = "\(previous.displayString) remains configured and active."
+            } catch {
+                rollbackDescription = "Reopen Kylian to restore the previous shortcut."
+            }
+            errorMessage = [
+                "Kylian could not save the new shortcut.",
+                rollbackDescription
+            ].joined(separator: " ")
+            return false
+        }
+
+        preferences = proposed
+        shortcutsPaused = shortcutRegistrar.isPaused
+        errorMessage = nil
+        return true
+    }
+
+    private func configuredShortcut(for action: KylianShortcutAction) -> KeyboardShortcut {
+        switch action {
+        case .standardDictation:
+            standardDictationShortcut
+        case .aiCompose:
+            aiComposeShortcut
+        case .cancelRecording:
+            .escape
+        }
+    }
+
+    /// Fixed assignments (Escape cancellation) plus the other configurable
+    /// action's current shortcut, so conflicts between Kylian actions are
+    /// always rejected.
+    private func assignments(
+        excluding action: KylianShortcutAction
+    ) -> [KylianShortcutAssignment] {
+        var assignments = assignmentProvider.assignments()
+        for other in [KylianShortcutAction.standardDictation, .aiCompose] where other != action {
+            assignments.append(
+                KylianShortcutAssignment(
+                    action: other,
+                    shortcut: configuredShortcut(for: other)
+                )
+            )
+        }
+        return assignments
+    }
+
     private func persist(_ proposed: KylianPreferences) -> Bool {
         guard proposed != preferences else {
             errorMessage = nil
@@ -204,7 +336,7 @@ final class KylianPreferencesController: ObservableObject {
 
     private func startupErrorMessage(for error: Error) -> String {
         [
-            "\(standardDictationShortcut.displayString) could not be registered.",
+            "A shortcut could not be registered.",
             error.localizedDescription,
             "Open Shortcuts settings to choose another shortcut."
         ].joined(separator: " ")

@@ -124,6 +124,8 @@ pub enum ApiError {
     InvalidId,
     #[error("invalid request")]
     InvalidRequest,
+    #[error("ai engine disabled")]
+    AiEngineDisabled,
     #[error("internal error")]
     Internal,
 }
@@ -262,6 +264,11 @@ impl ApiError {
                 "invalid_request",
                 StatusCode::BAD_REQUEST,
                 "Invalid request",
+            ),
+            Self::AiEngineDisabled => (
+                "ai_engine_disabled",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The local AI engine is disabled. Enable AI cleanup to use this feature.",
             ),
             Self::Audio(AudioError::Internal) | Self::Internal => (
                 "internal_error",

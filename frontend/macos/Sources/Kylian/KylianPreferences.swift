@@ -3,25 +3,33 @@ import Foundation
 struct KylianPreferences: Codable, Equatable, Sendable {
     static let defaults = Self(
         standardDictationShortcut: .standardDictationDefault,
+        aiComposeShortcut: .aiComposeDefault,
         activeProfileID: "default",
         isCleanupEnabled: true,
+        selectedAIModel: nil,
         inputDeviceUID: nil
     )
 
     var standardDictationShortcut: KeyboardShortcut
+    var aiComposeShortcut: KeyboardShortcut
     var activeProfileID: String
     var isCleanupEnabled: Bool
+    var selectedAIModel: String?
     var inputDeviceUID: String?
 
     init(
         standardDictationShortcut: KeyboardShortcut,
+        aiComposeShortcut: KeyboardShortcut = .aiComposeDefault,
         activeProfileID: String,
         isCleanupEnabled: Bool,
+        selectedAIModel: String? = nil,
         inputDeviceUID: String? = nil
     ) {
         self.standardDictationShortcut = standardDictationShortcut
+        self.aiComposeShortcut = aiComposeShortcut
         self.activeProfileID = activeProfileID
         self.isCleanupEnabled = isCleanupEnabled
+        self.selectedAIModel = selectedAIModel
         self.inputDeviceUID = inputDeviceUID
     }
 
@@ -31,6 +39,10 @@ struct KylianPreferences: Codable, Equatable, Sendable {
             KeyboardShortcut.self,
             forKey: .standardDictationShortcut
         ) ?? Self.defaults.standardDictationShortcut
+        aiComposeShortcut = try container.decodeIfPresent(
+            KeyboardShortcut.self,
+            forKey: .aiComposeShortcut
+        ) ?? Self.defaults.aiComposeShortcut
         activeProfileID = try container.decodeIfPresent(
             String.self,
             forKey: .activeProfileID
@@ -39,11 +51,20 @@ struct KylianPreferences: Codable, Equatable, Sendable {
             Bool.self,
             forKey: .isCleanupEnabled
         ) ?? Self.defaults.isCleanupEnabled
+        selectedAIModel = try container.decodeIfPresent(
+            String.self,
+            forKey: .selectedAIModel
+        ) ?? Self.defaults.selectedAIModel
         inputDeviceUID = try container.decodeIfPresent(
             String.self,
             forKey: .inputDeviceUID
         )
     }
+}
+
+@MainActor
+protocol AIModelSelectionProviding: AnyObject {
+    var selectedAIModel: String? { get }
 }
 
 @MainActor

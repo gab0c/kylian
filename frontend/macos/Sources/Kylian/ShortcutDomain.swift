@@ -48,6 +48,11 @@ struct KeyboardShortcut: Codable, Equatable, Hashable, Sendable {
         modifiers: [.control, .option]
     )
 
+    static let aiComposeDefault = Self(
+        keyCode: spaceKeyCode,
+        modifiers: [.control, .option, .command]
+    )
+
     static let escape = Self(keyCode: escapeKeyCode, modifiers: [])
 
     let keyCode: UInt32
@@ -94,14 +99,28 @@ struct KeyboardShortcut: Codable, Equatable, Hashable, Sendable {
 
 enum KylianShortcutAction: String, Codable, CaseIterable, Hashable, Sendable {
     case standardDictation
+    case aiCompose
     case cancelRecording
 
     var displayName: String {
         switch self {
         case .standardDictation:
             "Standard Dictation"
+        case .aiCompose:
+            "AI Compose"
         case .cancelRecording:
             "Cancel Recording"
+        }
+    }
+
+    /// Actions with a user-configurable global hotkey. Cancellation stays
+    /// bound to Escape and is managed internally by the shortcut service.
+    var isUserConfigurable: Bool {
+        switch self {
+        case .standardDictation, .aiCompose:
+            true
+        case .cancelRecording:
+            false
         }
     }
 }
@@ -115,7 +134,7 @@ protocol KylianShortcutAssignmentsProviding: Sendable {
     func assignments() -> [KylianShortcutAssignment]
 }
 
-struct MilestoneOneShortcutAssignments: KylianShortcutAssignmentsProviding {
+struct CancellationShortcutAssignments: KylianShortcutAssignmentsProviding {
     func assignments() -> [KylianShortcutAssignment] {
         [
             KylianShortcutAssignment(
@@ -144,7 +163,7 @@ struct KylianShortcutValidator: Sendable {
             throw ShortcutValidationError.reservedEscape
         }
 
-        if action == .standardDictation, candidate.modifiers.isEmpty {
+        if action.isUserConfigurable, candidate.modifiers.isEmpty {
             throw ShortcutValidationError.modifierRequired
         }
 

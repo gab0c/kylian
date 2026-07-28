@@ -5,9 +5,9 @@ Kylian is a fast, private, local-first dictation product. The repository contain
 - a platform-neutral Rust backend in `backend/`;
 - a native macOS client in `frontend/macos/`.
 
-The backend normalizes audio with FFmpeg, transcribes locally with `whisper.cpp`, optionally cleans the transcript with local Ollama, and stores structured history in SQLite. Audio is never saved. The macOS client owns recording, the global shortcut, the floating status pill, text insertion, clipboard fallback, permissions, preferences, and menu-bar behavior.
+The backend normalizes audio with FFmpeg, transcribes locally with `whisper.cpp`, applies deterministic Standard Dictation profile behavior, optionally runs AI features through local Ollama, and stores structured history in SQLite. Audio is never saved. The macOS client owns recording, the global shortcut, the floating status pill, text insertion, clipboard fallback, permissions, preferences, and menu-bar behavior.
 
-The active product scope is [Milestone 1: Standard Dictation](docs/milestones/01-standard-dictation.md): hold Control + Option + Space, speak, release, and Kylian inserts the result at the original cursor using the active profile. The shortcut, microphone input, and active preferences are editable and persistent.
+The active product scope is [Milestone 2: AI Compose and History Regeneration](docs/milestones/02-ai-compose-and-history-regeneration.md). Hold Control + Option + Space for Standard Dictation, or Control + Option + Command + Space for AI Compose. Speak, release, and Kylian inserts the result at the original cursor. AI Compose treats the complete spoken request as one local composition input; history supports linked versions and explicit regeneration without automatic insertion.
 
 Escape cancels an active recording, accidental presses shorter than about 200 milliseconds are ignored, and production UI does not expose a Record button. If direct insertion or paste fails, Kylian leaves the result on the clipboard as a recoverable delivery outcome.
 
@@ -18,18 +18,18 @@ Implemented for Standard Dictation:
 - Axum/Tokio local HTTP service with versioned `/v1` APIs.
 - FFmpeg audio validation and normalization.
 - Local `whisper.cpp` CLI transcription.
-- Optional, recoverable Ollama cleanup.
+- Local Standard Dictation profile behavior plus optional, recoverable Ollama AI features.
 - Six backend-owned built-in profiles.
 - SQLite processing and delivery history.
-- Native macOS shortcut, selectable microphone input, recording, overlay, insertion, clipboard fallback, menu bar, preferences, profiles, and history UI.
+- Native macOS shortcuts for Standard Dictation and AI Compose, selectable microphone input, recording, overlay, insertion, clipboard fallback, menu bar, preferences, profiles, and responsive history UI.
+- AI Compose with typed success/failure outcomes, raw-request recovery, local regeneration, built-in Standard profile selection, and linked history versions.
 - Structured fatal errors and typed cleanup/delivery outcomes.
 - A repository-root development launcher for the backend and macOS app.
 
 Explicitly deferred:
 
-- AI Compose and AI Edit Selection.
+- AI Edit Selection.
 - Profile-specific shortcuts, custom profiles, and vocabulary.
-- History regeneration, version chains, and the final history redesign.
 - Streaming or partial transcription and native whisper bindings.
 - Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
 - Windows, Linux, mobile, and browser clients.
@@ -46,7 +46,7 @@ For the complete macOS workflow:
 - FFmpeg on `PATH`, or `LOCAL_DICTATION_FFMPEG_BINARY` pointing to it.
 - `whisper-cli` and a compatible `ggml-*.bin` model.
 - `git`, CMake, and `curl` for the included whisper.cpp bootstrap.
-- Optional: Ollama running locally with the configured model for AI cleanup.
+- Not required for Standard Dictation; required for AI Compose and AI Compose regeneration: Ollama running locally with the configured model.
 
 For example, after installing Xcode Command Line Tools and Rust:
 
@@ -54,7 +54,7 @@ For example, after installing Xcode Command Line Tools and Rust:
 brew install cmake ffmpeg
 ```
 
-Kylian does not install, start, stop, or otherwise manage Ollama.
+Kylian can explicitly start an installed Ollama CLI with `ollama serve` from Local Engine settings or the menu bar. When Ollama is running, the same screen lists installed models and lets you choose the model Kylian sends for AI Compose and AI Compose regeneration. If the list is empty, pull a model yourself, for example `ollama pull llama3.2:3b`, then refresh. Kylian does not install Ollama, stop a server it did not launch, or configure the user's shared Ollama installation. The current client uses Ollama's loopback endpoint at `127.0.0.1:11434`.
 
 ## One-time local setup
 
@@ -66,7 +66,7 @@ scripts/bootstrap-whisper-cpp.sh --model base.en --write-config
 
 This clones whisper.cpp under `~/.local/share/local-dictation`, builds `whisper-cli`, downloads `ggml-base.en.bin`, and creates the local backend config. Choose another model, such as `small.en`, on the initial command if preferred.
 
-The generated config disables AI cleanup so transcription works without Ollama. Enable `[rewrite].enabled` manually after starting Ollama and pulling the configured model.
+The generated config disables local AI features so Standard Dictation works without Ollama. Enable `[rewrite].enabled` manually after starting Ollama and pulling the configured model before using AI Compose or AI Compose regeneration.
 
 The bootstrap preserves an existing config and exits instead of overwriting it. `--force-config` is available only for an intentional replacement. Without `--write-config`, the script prints the environment variables needed to use the built binary and model.
 
@@ -138,7 +138,7 @@ docker compose up --build
 The image includes the Rust backend, FFmpeg, `whisper-cli`, and the selected whisper.cpp model. Defaults:
 
 - model: `base.en`;
-- AI cleanup: disabled;
+- Local AI features: disabled;
 - API exposed on host loopback at `127.0.0.1:8787`;
 - SQLite data stored in the `local-dictation-data` volume.
 
@@ -181,12 +181,11 @@ Startup also enforces resource-safety caps: `max_upload_bytes` may not exceed
 `max_concurrent_jobs` may not exceed 32. The defaults remain 25 MiB, 600 seconds,
 and one job.
 
-AI cleanup has two gates:
-
-- backend cleanup must be enabled through `[rewrite].enabled` or `LOCAL_DICTATION_REWRITE_ENABLED=true`;
-- the dictation request must omit `rewrite` or send `rewrite=true`.
-
-If either gate is disabled, Ollama is skipped and `cleanup_status` is `skipped`. A request cannot override a disabled backend cleanup configuration.
+Local AI features have one backend gate: `[rewrite].enabled` or
+`LOCAL_DICTATION_REWRITE_ENABLED=true`. It controls AI Compose and AI Compose
+regeneration; it does not affect Standard Dictation. Standard Dictation never
+calls Ollama. Its selected profile is applied locally, with Very Casual
+lowercasing the transcript and the other built-in profiles preserving it.
 
 ## Profiles and Raw mode
 
@@ -201,9 +200,15 @@ If either gate is disabled, Ollama is skipped and `cleanup_status` is `skipped`.
 | `happy` | Happy |
 | `summary_notes` | Summary/Notes |
 
-All six profiles use shared safety rules: preserve meaning and intent, add no facts, return only transformed text, and never discuss the prompt or transformation.
+Very Casual lowercases Standard Dictation locally. The other five built-in
+profiles currently preserve the transcription locally. The shared prompt safety
+rules remain backend-owned for AI features and are not invoked by Standard
+Dictation.
 
-Raw is a processing mode, not a profile. To use Raw mode, retain the selected profile and send `rewrite=false`. The backend skips Ollama, returns the transcription unchanged, and records `cleanup_status: "skipped"`. `profile=raw` is invalid.
+Raw is a processing mode, not a profile. API callers can retain the selected
+profile and send `rewrite=false` to bypass even local profile behavior. The
+backend returns the transcription unchanged and records `cleanup_status:
+"skipped"`. `profile=raw` is invalid.
 
 ## Supported audio uploads
 
@@ -241,7 +246,7 @@ Returns HTTP 200 while the service is running. Missing dependencies produce `deg
 }
 ```
 
-Component states are `ready`, `unavailable`, or `disabled`. An unavailable Ollama component does not prevent transcription; requested cleanup uses raw fallback.
+Component states are `ready`, `unavailable`, or `disabled`. An unavailable Ollama component does not prevent Standard Dictation; AI Compose reports a typed AI failure.
 
 ### `GET /v1/profiles`
 
@@ -252,10 +257,14 @@ Returns `default_profile` and the ordered built-in profiles. Each profile contai
 Multipart fields:
 
 - `audio`: required file; exactly one.
+- `mode`: optional `standard` (the default) or `ai_compose`.
 - `profile`: optional; defaults to `default` and accepts one of the six IDs above.
 - `language`: optional; `auto` or a lowercase 2–3 letter code.
-- `rewrite`: optional literal `true` or `false`; omitted means cleanup is requested.
+- `rewrite`: optional literal `true` or `false`; for Standard Dictation, omitted or `true` applies local profile behavior and `false` requests raw output.
+- `model`: optional installed Ollama model reference for AI Compose; when omitted, the backend uses its configured model.
 - `client_metadata`: optional JSON with `name` and/or `platform`.
+
+`profile` and `rewrite` are Standard Dictation fields. AI Compose rejects both, requires enabled local AI, and sends the complete raw transcript to the backend-owned composition prompt. The macOS client does not send selected text, clipboard contents, document contents, or active-application metadata.
 
 Example:
 
@@ -276,15 +285,17 @@ Full success response:
   "id": "7f7b675b-79a6-47a8-a5ce-3c6a4a8a9ed3",
   "mode": "standard",
   "raw_text": "this is the original transcription",
-  "final_text": "This is the cleaned transcription.",
+  "final_text": "this is the original transcription",
   "profile": "default",
   "language": "en",
-  "cleanup_status": "applied",
+  "cleanup_status": "skipped",
   "rewrite_error_code": null,
+  "compose_status": null,
+  "compose_error_code": null,
   "delivery_status": "pending",
   "timings": {
     "transcription_ms": 1234,
-    "rewrite_ms": 456,
+    "rewrite_ms": 0,
     "total_ms": 1690
   }
 }
@@ -292,11 +303,11 @@ Full success response:
 
 Cleanup outcomes:
 
-- `applied`: Ollama returned the final text.
-- `skipped`: cleanup was disabled by either gate; `final_text` equals `raw_text`.
-- `failed`: Ollama or its model was unavailable, timed out, or failed; `final_text` still equals `raw_text`.
+- `applied`: a local Standard Dictation profile transform changed the text. Very Casual uses this for lowercasing.
+- `skipped`: no local transform was needed or requested. For Standard Dictation, `final_text` equals `raw_text`; AI Compose also reports cleanup as skipped and uses its separate Compose status.
+- `failed`: retained for older history records from the previous optional-cleanup behavior; new Standard Dictation requests do not call Ollama and cannot fail AI cleanup.
 
-A cleanup failure after successful transcription returns HTTP 200. `rewrite_error_code` contains one of `ollama_unavailable`, `rewrite_model_unavailable`, `rewrite_timeout`, or `rewrite_failed`. When history is enabled, the raw transcript is persisted before cleanup begins, and the selected profile is preserved.
+For AI Compose, a successful response has `mode: "ai_compose"`, `cleanup_status: "skipped"`, `compose_status: "applied"`, and the generated result in `final_text`. If composition fails after transcription, the response still returns HTTP 200 with an empty `final_text`, `compose_status: "failed"`, a safe `compose_error_code`, and the saved job `id`; clients must not insert the raw request.
 
 `pending` may appear in history while processing is in progress. `unknown` is reserved for ambiguous records migrated from the pre-Milestone-1 schema.
 
@@ -304,11 +315,25 @@ A cleanup failure after successful transcription returns HTTP 200. `rewrite_erro
 
 Accepts `limit` (default 50, maximum 100) and `offset` (default 0). Results are newest-first summaries without full transcript bodies.
 
-Each summary includes `mode`, `profile`, `language`, `text_preview`, `cleanup_status`, nullable `rewrite_error_code`, `delivery_status`, timings, timestamp, and optional client metadata.
+Each summary includes `mode`, `profile` only for Standard Dictation, `language`, `text_preview`, cleanup/Compose outcomes, `delivery_status`, timings, timestamp, optional client metadata, and `revision_group_id`, `version`, and `version_count`. Only the latest version in each revision group is listed.
 
 ### `GET /v1/history/:id`
 
-Returns the same structured processing and delivery outcome plus `raw_text` and `final_text`.
+Returns the same structured processing and delivery outcome plus `raw_text`, `final_text`, explicit parent/revision linkage, and the summaries of every version in the revision group.
+
+### `POST /v1/history/:id/regenerate`
+
+Regenerates a saved Standard Dictation or AI Compose history item without audio and creates a new linked version. The original is never edited. Standard Dictation regeneration applies the selected profile locally; AI Compose regeneration uses Ollama. Send an optional edited raw transcript/request and, for Standard Dictation only, an optional built-in profile:
+
+```bash
+curl \
+  -X POST \
+  -H "Content-Type: application/json" \
+  -d '{"edited_text":"Turn this into three bullets: ship the beta, update support, and verify health.","profile":"summary_notes"}' \
+  http://127.0.0.1:8787/v1/history/7f7b675b-79a6-47a8-a5ce-3c6a4a8a9ed3/regenerate
+```
+
+`edited_text` must be non-empty and within the normal text-field limit. AI Compose regeneration never accepts `profile`. A failed regeneration remains as a linked version with its raw text and typed failure outcome, so it can be retried later.
 
 ### `PUT /v1/history/:id/delivery`
 
@@ -391,7 +416,8 @@ Run `shellcheck` on the scripts when it is installed. Automated tests use fakes 
 - `ffmpeg: unavailable`: install FFmpeg or set `LOCAL_DICTATION_FFMPEG_BINARY`.
 - `whisper: unavailable`: run the bootstrap or set `LOCAL_DICTATION_WHISPER_BINARY`.
 - `model: unavailable`: run the bootstrap or set `LOCAL_DICTATION_WHISPER_MODEL`.
-- `ollama: unavailable`: start Ollama and ensure the configured model is present, or keep cleanup disabled. Dictation falls back to raw text.
+- `ollama: unavailable`: choose Start Ollama in Kylian's Local Engine settings or menu bar, then pull and select an installed model. You can also run `ollama serve` and `ollama pull <model>` manually. Standard Dictation remains available; AI Compose reports a typed AI failure.
+- `The AI model is missing`: open Settings > Local Engine, refresh Ollama models, and choose one that is installed. If none are listed, run `ollama pull <model>` first. This is only required for AI features.
 - `history: unavailable`: check the configured SQLite path and directory permissions.
 - Microphone or Accessibility denied: enable `Kylian (Development)` under Privacy & Security, then relaunch `scripts/dev.sh`.
 - `No speech was detected`: choose a working Input Device in Kylian Settings. If a Bluetooth microphone is switching routes, reconnect it or select the built-in or USB microphone and retry.

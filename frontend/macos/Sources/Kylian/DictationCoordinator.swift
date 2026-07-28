@@ -27,9 +27,30 @@ final class DictationCoordinator: ObservableObject {
         case submit
     }
 
-    private struct SessionSettings {
-        let profileID: String
-        let cleanupEnabled: Bool
+    /// Typed mode-specific session policy. Standard Dictation carries the
+    /// active profile; AI Compose carries neither, so the
+    /// active profile can never leak into composition.
+    private enum SessionMode: Equatable {
+        case standard(profileID: String)
+        case aiCompose
+
+        var mode: DictationMode {
+            switch self {
+            case .standard:
+                .standard
+            case .aiCompose:
+                .aiCompose
+            }
+        }
+
+        var submission: DictationSubmission {
+            switch self {
+            case .standard(let profileID):
+                .standard(profileID: profileID)
+            case .aiCompose:
+                .aiCompose
+            }
+        }
     }
 
     private let audio: any AudioCapturing
@@ -43,8 +64,9 @@ final class DictationCoordinator: ObservableObject {
     private let automaticallyDismissesTerminalStates: Bool
 
     private var sessionID: UUID?
+    private var sessionAction: KylianShortcutAction?
     private var sessionStartedAt: TimeInterval?
-    private var sessionSettings: SessionSettings?
+    private var sessionMode: SessionMode?
     private var target: CapturedTextTarget?
     private var recordingURL: URL?
     private var releaseDecision: ReleaseDecision?
@@ -77,26 +99,29 @@ final class DictationCoordinator: ObservableObject {
         self.automaticallyDismissesTerminalStates = automaticallyDismissesTerminalStates
     }
 
-    func handleShortcutEvent(_ event: GlobalShortcutEvent) {
+    func handleShortcutEvent(
+        _ event: GlobalShortcutEvent,
+        action: KylianShortcutAction = .standardDictation
+    ) {
         switch event {
         case .pressed:
-            _ = beginShortcutPress()
+            _ = beginShortcutPress(action: action)
         case .released:
-            _ = beginShortcutRelease()
+            _ = beginShortcutRelease(action: action)
         case .cancelled:
             _ = beginCancellation()
         }
     }
 
-    func shortcutPressed() async {
-        guard let task = beginShortcutPress() else {
+    func shortcutPressed(action: KylianShortcutAction = .standardDictation) async {
+        guard let task = beginShortcutPress(action: action) else {
             return
         }
         await task.value
     }
 
-    func shortcutReleased() async {
-        guard let task = beginShortcutRelease() else {
+    func shortcutReleased(action: KylianShortcutAction = .standardDictation) async {
+        guard let task = beginShortcutRelease(action: action) else {
             return
         }
         await task.value
@@ -109,19 +134,36 @@ final class DictationCoordinator: ObservableObject {
         await task.value
     }
 
-    private func beginShortcutPress() -> Task<Void, Never>? {
+    private func beginShortcutPress(action: KylianShortcutAction) -> Task<Void, Never>? {
+        guard action != .cancelRecording else {
+            return nil
+        }
         guard sessionID == nil, state == .idle, !keyIsHeld else {
+            return nil
+        }
+
+        let mode: SessionMode
+        switch action {
+        case .standardDictation:
+            mode = .standard(profileID: settings.activeProfileID)
+        case .aiCompose:
+            // AI Compose requires the local AI engine. When AI is disabled the
+            // action is unavailable: do not begin recording and never silently
+            // redirect to Standard Dictation.
+            guard settings.cleanupEnabled else {
+                return nil
+            }
+            mode = .aiCompose
+        case .cancelRecording:
             return nil
         }
 
         dismissalTask?.cancel()
         let id = UUID()
         sessionID = id
+        sessionAction = action
         sessionStartedAt = clock.now
-        sessionSettings = SessionSettings(
-            profileID: settings.activeProfileID,
-            cleanupEnabled: settings.cleanupEnabled
-        )
+        sessionMode = mode
         target = targetCapture.captureTarget()
         releaseDecision = nil
         cancellationRequested = false
@@ -158,7 +200,8 @@ final class DictationCoordinator: ObservableObject {
             } else if keyIsHeld {
                 transition(
                     to: .recording(
-                        RecordingFeedback(elapsed: elapsedTime, levels: levels)
+                        RecordingFeedback(elapsed: elapsedTime, levels: levels),
+                        mode: sessionMode?.mode ?? .standard
                     )
                 )
                 startMetering(sessionID: id)
@@ -188,7 +231,10 @@ final class DictationCoordinator: ObservableObject {
         }
     }
 
-    private func beginShortcutRelease() -> Task<Void, Never>? {
+    private func beginShortcutRelease(action: KylianShortcutAction) -> Task<Void, Never>? {
+        guard action == sessionAction else {
+            return nil
+        }
         guard keyIsHeld, let id = sessionID, sessionStartedAt != nil else {
             return nil
         }
@@ -232,7 +278,7 @@ final class DictationCoordinator: ObservableObject {
         guard self.sessionID == sessionID,
               !submissionStarted,
               let target,
-              let sessionSettings else {
+              let sessionMode else {
             return
         }
 
@@ -250,7 +296,7 @@ final class DictationCoordinator: ObservableObject {
         }
 
         recordingURL = nil
-        transition(to: .processing)
+        transition(to: .processing(sessionMode.mode))
         var audioWasDiscarded = false
         defer {
             if !audioWasDiscarded {
@@ -262,12 +308,27 @@ final class DictationCoordinator: ObservableObject {
         do {
             let response = try await api.dictate(
                 audioURL: audioURL,
-                profile: sessionSettings.profileID,
-                language: "en",
-                rewrite: sessionSettings.cleanupEnabled
+                submission: sessionMode.submission,
+                language: "en"
             )
             audio.discard(audioURL)
             audioWasDiscarded = true
+
+            // A failed composition after a successful transcription is a typed
+            // outcome, not a fatal error: insert nothing (the raw request may
+            // contain instructions), deliver nothing, and point at the saved
+            // history record for regeneration.
+            if response.composeStatus == .failed {
+                onHistoryChanged?()
+                showTerminal(
+                    .composeFailed(
+                        DictationClientError.composeFailureMessage(for: response.composeErrorCode)
+                    ),
+                    duration: 3.5
+                )
+                return
+            }
+
             let delivery = await textDelivery.deliver(response.finalText, to: target)
 
             // Delivery reporting is recovery metadata. It must never invalidate
@@ -304,8 +365,9 @@ final class DictationCoordinator: ObservableObject {
     private func clearSession() {
         stopMetering()
         sessionID = nil
+        sessionAction = nil
         sessionStartedAt = nil
-        sessionSettings = nil
+        sessionMode = nil
         target = nil
         recordingURL = nil
         releaseDecision = nil
@@ -333,7 +395,8 @@ final class DictationCoordinator: ObservableObject {
                 }
                 self.transition(
                     to: .recording(
-                        RecordingFeedback(elapsed: self.elapsedTime, levels: self.levels)
+                        RecordingFeedback(elapsed: self.elapsedTime, levels: self.levels),
+                        mode: self.sessionMode?.mode ?? .standard
                     )
                 )
             }

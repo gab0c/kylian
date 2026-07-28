@@ -43,14 +43,21 @@ struct ShortcutEventGate: Sendable {
 
 @MainActor
 protocol GlobalShortcutRegistering: AnyObject {
-    var configuredShortcut: KeyboardShortcut? { get }
-    var activeShortcut: KeyboardShortcut? { get }
     var isPaused: Bool { get }
-    var eventHandler: ((GlobalShortcutEvent) -> Void)? { get set }
+    var eventHandler: ((KylianShortcutAction, GlobalShortcutEvent) -> Void)? { get set }
 
-    /// Replaces the configured shortcut transactionally. If registration fails,
-    /// the previous active shortcut and configuration remain unchanged.
-    func replaceShortcut(_ shortcut: KeyboardShortcut) throws
+    func configuredShortcut(for action: KylianShortcutAction) -> KeyboardShortcut?
+    func activeShortcut(for action: KylianShortcutAction) -> KeyboardShortcut?
+
+    /// Replaces the configured shortcut for one action transactionally. If
+    /// registration fails, the previous active shortcut and configuration
+    /// remain unchanged.
+    func replaceShortcut(_ shortcut: KeyboardShortcut, for action: KylianShortcutAction) throws
+
+    /// Suspends one action's registration without erasing its configured
+    /// shortcut, so a feature such as AI Compose can become unavailable while
+    /// AI is disabled and return with its previous shortcut afterwards.
+    func setActionSuspended(_ suspended: Bool, for action: KylianShortcutAction) throws
 
     func setPaused(_ isPaused: Bool) throws
     func unregister() throws
@@ -90,18 +97,16 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
     private static let signature: OSType = 0x4B_59_4C_4E // "KYLN"
 
     private var eventHandlerReference: EventHandlerRef?
-    private var registration: Registration?
+    private var registrations: [KylianShortcutAction: Registration] = [:]
+    private var configuredShortcuts: [KylianShortcutAction: KeyboardShortcut] = [:]
+    private var suspendedActions: Set<KylianShortcutAction> = []
     private var escapeCancellationRegistrations: [Registration] = []
-    private var eventGate = ShortcutEventGate()
+    private var escapeSessionAction: KylianShortcutAction?
+    private var eventGates: [KylianShortcutAction: ShortcutEventGate] = [:]
     private var nextHotKeyID: UInt32 = 1
 
-    private(set) var configuredShortcut: KeyboardShortcut?
     private(set) var isPaused = false
-    var eventHandler: ((GlobalShortcutEvent) -> Void)?
-
-    var activeShortcut: KeyboardShortcut? {
-        registration?.shortcut
-    }
+    var eventHandler: ((KylianShortcutAction, GlobalShortcutEvent) -> Void)?
 
     init() throws {
         var eventTypes = [
@@ -137,7 +142,7 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
         for escapeCancellationRegistration in escapeCancellationRegistrations {
             UnregisterEventHotKey(escapeCancellationRegistration.reference)
         }
-        if let registration {
+        for registration in registrations.values {
             UnregisterEventHotKey(registration.reference)
         }
         if let eventHandlerReference {
@@ -145,18 +150,26 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
         }
     }
 
-    func replaceShortcut(_ shortcut: KeyboardShortcut) throws {
-        guard shortcut != configuredShortcut else {
+    func configuredShortcut(for action: KylianShortcutAction) -> KeyboardShortcut? {
+        configuredShortcuts[action]
+    }
+
+    func activeShortcut(for action: KylianShortcutAction) -> KeyboardShortcut? {
+        registrations[action]?.shortcut
+    }
+
+    func replaceShortcut(_ shortcut: KeyboardShortcut, for action: KylianShortcutAction) throws {
+        guard shortcut != configuredShortcuts[action] else {
             return
         }
 
-        if isPaused {
+        if isPaused || suspendedActions.contains(action) {
             let probe = try makeRegistration(for: shortcut)
             let status = UnregisterEventHotKey(probe.reference)
             guard status == noErr else {
                 throw GlobalShortcutRegistrationError.unregistrationFailed(status: status)
             }
-            configuredShortcut = shortcut
+            configuredShortcuts[action] = shortcut
             return
         }
 
@@ -169,7 +182,7 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
             throw error
         }
 
-        if let current = registration {
+        if let current = registrations[action] {
             let unregisterStatus = UnregisterEventHotKey(current.reference)
             guard unregisterStatus == noErr else {
                 UnregisterEventHotKey(candidate.reference)
@@ -177,12 +190,35 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
             }
         }
 
-        let cancellation = eventGate.cancel()
-        registration = candidate
-        configuredShortcut = shortcut
+        let cancellation = cancelGate(for: action)
+        registrations[action] = candidate
+        configuredShortcuts[action] = shortcut
         if let cancellation {
-            eventHandler?(cancellation)
+            eventHandler?(action, cancellation)
         }
+    }
+
+    func setActionSuspended(_ suspended: Bool, for action: KylianShortcutAction) throws {
+        if suspended {
+            guard !suspendedActions.contains(action) else {
+                return
+            }
+            try deactivateRegistration(for: action)
+            suspendedActions.insert(action)
+            return
+        }
+
+        guard suspendedActions.contains(action) else {
+            return
+        }
+
+        guard !isPaused, let shortcut = configuredShortcuts[action] else {
+            suspendedActions.remove(action)
+            return
+        }
+        let candidate = try makeRegistration(for: shortcut)
+        suspendedActions.remove(action)
+        registrations[action] = candidate
     }
 
     func setPaused(_ shouldPause: Bool) throws {
@@ -191,22 +227,38 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
         }
 
         if shouldPause {
-            try deactivateRegistration()
+            try deactivateAllRegistrations()
             isPaused = true
             return
         }
 
-        guard let configuredShortcut else {
+        let resumableActions = KylianShortcutAction.allCases.filter {
+            $0.isUserConfigurable && !suspendedActions.contains($0)
+        }
+        guard resumableActions.contains(where: { configuredShortcuts[$0] != nil }) else {
             throw GlobalShortcutRegistrationError.noShortcutConfigured
         }
 
-        let candidate = try makeRegistration(for: configuredShortcut)
-        registration = candidate
+        var activated: [KylianShortcutAction: Registration] = [:]
+        do {
+            for action in resumableActions {
+                guard let shortcut = configuredShortcuts[action] else {
+                    continue
+                }
+                activated[action] = try makeRegistration(for: shortcut)
+            }
+        } catch {
+            for registration in activated.values {
+                UnregisterEventHotKey(registration.reference)
+            }
+            throw error
+        }
+        registrations = activated
         isPaused = false
     }
 
     func unregister() throws {
-        try deactivateRegistration()
+        try deactivateAllRegistrations()
         isPaused = true
     }
 
@@ -225,7 +277,7 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
         guard
             !isPaused,
             hotKeyID.signature == Self.signature,
-            hotKeyID.id == registration?.hotKeyID.id
+            let (action, _) = registrations.first(where: { $0.value.hotKeyID.id == hotKeyID.id })
         else {
             return
         }
@@ -240,30 +292,35 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
             return
         }
 
-        guard let event = eventGate.receive(hardwareEvent) else {
+        var gate = eventGates[action] ?? ShortcutEventGate()
+        let event = gate.receive(hardwareEvent)
+        eventGates[action] = gate
+        guard let event else {
             return
         }
 
         switch event {
         case .pressed:
             do {
-                escapeCancellationRegistrations = try makeEscapeCancellationRegistrations()
-                eventHandler?(.pressed)
+                try activateEscapeCancellationIfNeeded(for: action)
+                eventHandler?(action, .pressed)
             } catch {
-                eventHandler?(.pressed)
-                if let cancellation = eventGate.cancel() {
-                    eventHandler?(cancellation)
+                eventHandler?(action, .pressed)
+                if let cancellation = cancelGate(for: action) {
+                    eventHandler?(action, cancellation)
                 }
             }
         case .released:
-            do {
-                try deactivateEscapeCancellationRegistration()
-            } catch {
-                // A later pause, replacement, or shutdown retries cleanup.
+            if escapeSessionAction == action {
+                do {
+                    try deactivateEscapeCancellationRegistration()
+                } catch {
+                    // A later pause, replacement, or shutdown retries cleanup.
+                }
             }
-            eventHandler?(.released)
+            eventHandler?(action, .released)
         case .cancelled:
-            eventHandler?(.cancelled)
+            eventHandler?(action, .cancelled)
         }
     }
 
@@ -299,9 +356,14 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
     /// Registers Escape for every modifier state it can arrive with while the
     /// active shortcut is held. A bare Escape registration never fires while
     /// the user still holds the shortcut's modifiers, so each subset of those
-    /// modifiers needs its own registration.
-    private func makeEscapeCancellationRegistrations() throws -> [Registration] {
-        let heldModifiers = registration?.shortcut.modifiers ?? []
+    /// modifiers needs its own registration. Only one action can own the
+    /// Escape cancellation session at a time.
+    private func activateEscapeCancellationIfNeeded(for action: KylianShortcutAction) throws {
+        guard escapeCancellationRegistrations.isEmpty else {
+            return
+        }
+
+        let heldModifiers = registrations[action]?.shortcut.modifiers ?? []
         var registrations: [Registration] = []
 
         for modifiers in heldModifiers.cancellationModifierStates {
@@ -323,7 +385,8 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
             // the press safe: the caller reports it and cancels the recording.
             throw GlobalShortcutRegistrationError.shortcutAlreadyInUse
         }
-        return registrations
+        escapeCancellationRegistrations = registrations
+        escapeSessionAction = action
     }
 
     private func takeNextHotKeyID() -> UInt32 {
@@ -335,20 +398,55 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
         return value
     }
 
-    private func deactivateRegistration() throws {
-        try deactivateEscapeCancellationRegistration()
+    private func deactivateRegistration(for action: KylianShortcutAction) throws {
+        if escapeSessionAction == action {
+            try deactivateEscapeCancellationRegistration()
+        }
 
-        if let registration {
+        if let registration = registrations[action] {
             let status = UnregisterEventHotKey(registration.reference)
             guard status == noErr else {
                 throw GlobalShortcutRegistrationError.unregistrationFailed(status: status)
             }
-            self.registration = nil
+            registrations[action] = nil
         }
 
-        if let cancellation = eventGate.cancel() {
-            eventHandler?(cancellation)
+        if let cancellation = cancelGate(for: action) {
+            eventHandler?(action, cancellation)
         }
+    }
+
+    private func deactivateAllRegistrations() throws {
+        try deactivateEscapeCancellationRegistration()
+
+        var failureStatus = noErr
+        var remaining: [KylianShortcutAction: Registration] = [:]
+        for (action, registration) in registrations {
+            let status = UnregisterEventHotKey(registration.reference)
+            if status == noErr {
+                continue
+            }
+            failureStatus = status
+            remaining[action] = registration
+        }
+        registrations = remaining
+
+        for action in KylianShortcutAction.allCases where action.isUserConfigurable {
+            if let cancellation = cancelGate(for: action) {
+                eventHandler?(action, cancellation)
+            }
+        }
+
+        guard remaining.isEmpty else {
+            throw GlobalShortcutRegistrationError.unregistrationFailed(status: failureStatus)
+        }
+    }
+
+    private func cancelGate(for action: KylianShortcutAction) -> GlobalShortcutEvent? {
+        var gate = eventGates[action] ?? ShortcutEventGate()
+        let cancellation = gate.cancel()
+        eventGates[action] = gate
+        return cancellation
     }
 
     private func receiveEscapeCancellationEvent(kind: UInt32) {
@@ -356,19 +454,22 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
             return
         }
 
+        let action = escapeSessionAction
         do {
             try deactivateEscapeCancellationRegistration()
         } catch {
             // The primary key release or service shutdown retries cleanup.
         }
 
-        if let cancellation = eventGate.cancel() {
-            eventHandler?(cancellation)
+        guard let action, let cancellation = cancelGate(for: action) else {
+            return
         }
+        eventHandler?(action, cancellation)
     }
 
     private func deactivateEscapeCancellationRegistration() throws {
         guard !escapeCancellationRegistrations.isEmpty else {
+            escapeSessionAction = nil
             return
         }
 
@@ -387,6 +488,7 @@ final class CarbonGlobalShortcutService: GlobalShortcutRegistering {
         guard remaining.isEmpty else {
             throw GlobalShortcutRegistrationError.unregistrationFailed(status: failureStatus)
         }
+        escapeSessionAction = nil
     }
 }
 

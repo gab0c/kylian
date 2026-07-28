@@ -1,5 +1,13 @@
 import Foundation
 
+/// The typed dictation modes a client can submit. AI Compose deliberately
+/// carries no profile or cleanup toggle: the whole raw transcript is the
+/// request, and the active Standard Dictation profile never affects it.
+enum DictationSubmission: Equatable {
+    case standard(profileID: String)
+    case aiCompose
+}
+
 @MainActor
 protocol DictationAPIClient {
     func health() async throws -> HealthResponse
@@ -9,16 +17,25 @@ protocol DictationAPIClient {
     func deleteHistory(id: UUID) async throws
     func dictate(
         audioURL: URL,
-        profile: String,
-        language: String,
-        rewrite: Bool
+        submission: DictationSubmission,
+        language: String
     ) async throws -> DictateResponse
     func updateDelivery(id: UUID, status: DeliveryStatus) async throws -> DeliveryUpdateResponse
+    func regenerateHistory(id: UUID, editedText: String?, profile: String?) async throws -> HistoryDetail
 }
 
 @MainActor
 struct DictationAPI: DictationAPIClient {
     var baseURL: URL
+    var modelSelection: (any AIModelSelectionProviding)?
+
+    init(
+        baseURL: URL,
+        modelSelection: (any AIModelSelectionProviding)? = nil
+    ) {
+        self.baseURL = baseURL
+        self.modelSelection = modelSelection
+    }
 
     func health() async throws -> HealthResponse {
         let (data, response) = try await URLSession.shared.data(from: endpoint("/health"))
@@ -63,9 +80,8 @@ struct DictationAPI: DictationAPIClient {
 
     func dictate(
         audioURL: URL,
-        profile: String,
-        language: String,
-        rewrite: Bool
+        submission: DictationSubmission,
+        language: String
     ) async throws -> DictateResponse {
         let boundary = "Boundary-\(UUID().uuidString)"
         var request = URLRequest(url: endpoint("/v1/dictate"))
@@ -73,11 +89,20 @@ struct DictationAPI: DictationAPIClient {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
         var body = Data()
-        body.appendMultipartField(name: "profile", value: profile, boundary: boundary)
+        switch submission {
+        case .standard(let profileID):
+            body.appendMultipartField(name: "mode", value: "standard", boundary: boundary)
+            body.appendMultipartField(name: "profile", value: profileID, boundary: boundary)
+            body.appendMultipartField(name: "rewrite", value: "true", boundary: boundary)
+        case .aiCompose:
+            body.appendMultipartField(name: "mode", value: "ai_compose", boundary: boundary)
+            if let model = selectedModel {
+                body.appendMultipartField(name: "model", value: model, boundary: boundary)
+            }
+        }
         if !language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body.appendMultipartField(name: "language", value: language, boundary: boundary)
         }
-        body.appendMultipartField(name: "rewrite", value: rewrite ? "true" : "false", boundary: boundary)
         body.appendMultipartField(
             name: "client_metadata",
             value: #"{"name":"kylian","platform":"macos"}"#,
@@ -100,6 +125,25 @@ struct DictationAPI: DictationAPIClient {
         return try JSONDecoder().decode(DictateResponse.self, from: data)
     }
 
+    func regenerateHistory(id: UUID, editedText: String?, profile: String?) async throws -> HistoryDetail {
+        var request = URLRequest(url: endpoint("/v1/history/\(id.uuidString)/regenerate"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(
+            RegenerateRequest(
+                editedText: editedText,
+                profile: profile,
+                // Standard regeneration is entirely local. The Ollama model
+                // belongs only to AI Compose regeneration, which has no profile.
+                model: profile == nil ? selectedModel : nil
+            )
+        )
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validate(response: response, data: data)
+        return try JSONDecoder().decode(HistoryDetail.self, from: data)
+    }
+
     func updateDelivery(id: UUID, status: DeliveryStatus) async throws -> DeliveryUpdateResponse {
         guard status == .inserted || status == .copiedToClipboard else {
             throw DictationClientError.invalidDeliveryStatus
@@ -117,6 +161,11 @@ struct DictationAPI: DictationAPIClient {
 
     private func endpoint(_ path: String) -> URL {
         baseURL.appending(path: path)
+    }
+
+    private var selectedModel: String? {
+        let model = modelSelection?.selectedAIModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model?.isEmpty == false ? model : nil
     }
 
     private func validate(response: URLResponse, data: Data) throws {
@@ -192,6 +241,10 @@ enum DictationClientError: LocalizedError {
             "The backend rejected the recording's language. Try again.",
         "invalid_profile":
             "The active profile no longer exists. Choose a profile in Kylian, then try again.",
+        "ai_engine_disabled":
+            "Local AI features are off. Enable them in Settings, then try again.",
+        "rewrite_model_unavailable":
+            "The selected AI model is unavailable. Choose an installed model in Settings > Local Engine, then try again.",
         "history_failed":
             "The backend couldn't save this dictation. Check its log, then try again.",
         "internal_error":
@@ -209,6 +262,34 @@ enum DictationClientError: LocalizedError {
             return "Kylian couldn't reach the backend. Start it with scripts/dev.sh, then try again."
         }
         return error.localizedDescription
+    }
+
+    /// Concise AI Compose failure messages keyed by the typed compose error
+    /// code. Every message makes clear that no result was inserted and that
+    /// the spoken request survived in history for regeneration.
+    static func composeFailureMessage(for code: ComposeErrorCode?) -> String {
+        switch code {
+        case .ollamaUnavailable:
+            "The local AI engine isn't running. Nothing was inserted; your request is saved in History."
+        case .composeModelUnavailable:
+            "The selected AI model is unavailable. Choose an installed model in Settings > Local Engine. Nothing was inserted; your request is saved in History."
+        case .composeTimeout:
+            "AI Compose took too long. Nothing was inserted; your request is saved in History."
+        case .composeFailed, nil:
+            "AI Compose couldn't create a result. Nothing was inserted; your request is saved in History."
+        }
+    }
+}
+
+private struct RegenerateRequest: Encodable {
+    let editedText: String?
+    let profile: String?
+    let model: String?
+
+    enum CodingKeys: String, CodingKey {
+        case editedText = "edited_text"
+        case profile
+        case model
     }
 }
 

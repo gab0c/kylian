@@ -41,6 +41,7 @@ struct ContentView: View {
     @ObservedObject var preferences: KylianPreferencesController
     @ObservedObject var audioInputDevices: AudioInputDeviceController
     @ObservedObject var permissions: PermissionController
+    @ObservedObject var ollamaServer: OllamaServerController
     @State private var selectedTab = SidebarTab.home
     @State private var isSidebarVisible = true
 
@@ -97,7 +98,8 @@ struct ContentView: View {
                 viewModel: viewModel,
                 preferences: preferences,
                 audioInputDevices: audioInputDevices,
-                permissions: permissions
+                permissions: permissions,
+                ollamaServer: ollamaServer
             )
         }
     }
@@ -236,27 +238,84 @@ private struct RecentHistoryView: View {
                 ContentUnavailableView("No Dictations", systemImage: "clock")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(viewModel.historyItems) { item in
-                            HistoryItemView(
-                                item: item,
-                                detail: viewModel.selectedHistory?.id == item.id ? viewModel.selectedHistory : nil,
-                                selectAction: {
-                                    Task {
-                                        await viewModel.toggleHistoryDetail(id: item.id)
-                                    }
-                                },
-                                deleteAction: {
-                                    Task {
-                                        await viewModel.deleteHistory(id: item.id)
-                                    }
+                GeometryReader { proxy in
+                    if proxy.size.width >= 860 {
+                        HStack(spacing: 16) {
+                            HistoryCardGrid(viewModel: viewModel)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            if let detail = viewModel.selectedHistory {
+                                Divider()
+                                HistoryDetailPanel(
+                                    detail: detail,
+                                    viewModel: viewModel
+                                )
+                                .id(detail.id)
+                                .frame(minWidth: 300, idealWidth: 360, maxWidth: 420)
+                            }
+                        }
+                    } else if let detail = viewModel.selectedHistory {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                viewModel.closeHistoryDetail()
+                            } label: {
+                                Label("Back to History", systemImage: "chevron.left")
+                            }
+                            .buttonStyle(.borderless)
+
+                            HistoryDetailPanel(detail: detail, viewModel: viewModel)
+                                .id(detail.id)
+                        }
+                    } else {
+                        HistoryCardGrid(viewModel: viewModel)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct HistoryCardGrid: View {
+    @ObservedObject var viewModel: AppViewModel
+
+    var body: some View {
+        GeometryReader { proxy in
+            let columnCount = min(max(Int((proxy.size.width + 12) / 232), 2), 4)
+            let columns = Array(
+                repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
+                count: columnCount
+            )
+
+            ScrollView {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                    ForEach(viewModel.historyItems) { item in
+                        HistoryCard(
+                            item: item,
+                            isSelected: viewModel.selectedHistory?.id == item.id,
+                            selectAction: {
+                                Task {
+                                    await viewModel.loadHistoryDetail(id: item.id)
                                 }
-                            )
+                            },
+                            deleteAction: {
+                                Task {
+                                    await viewModel.deleteHistory(id: item.id)
+                                }
+                            }
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(.vertical, 2)
+
+                if viewModel.canLoadMoreHistory {
+                    Button("Load More History") {
+                        Task {
+                            await viewModel.loadMoreHistory()
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(.vertical, 2)
+                    .disabled(viewModel.isWorking)
+                    .padding(.top, 8)
                 }
             }
         }
@@ -275,7 +334,7 @@ private struct ProfilesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
-                PageHeader(title: "Profiles", subtitle: "Rewrite modes")
+                PageHeader(title: "Profiles", subtitle: "Local profile formatting")
 
                 Spacer()
 
@@ -290,7 +349,7 @@ private struct ProfilesView: View {
             }
 
             Toggle(
-                "Use local AI cleanup",
+                "Enable local AI features",
                 isOn: Binding(
                     get: { preferences.isCleanupEnabled },
                     set: { viewModel.setCleanupEnabled($0) }
@@ -300,7 +359,7 @@ private struct ProfilesView: View {
 
             if !preferences.isCleanupEnabled {
                 Label(
-                    "Raw mode is active. Your selected profile will return when cleanup is re-enabled.",
+                    "AI Compose is unavailable while local AI is disabled. Standard Dictation still uses local profile behavior.",
                     systemImage: "waveform"
                 )
                 .font(.callout)
@@ -319,7 +378,7 @@ private struct ProfilesView: View {
                         ProfileRow(
                             profile: profile,
                             isSelected: preferences.activeProfileID == profile.id,
-                            isEnabled: preferences.isCleanupEnabled,
+                            isEnabled: true,
                             selectAction: {
                                 viewModel.selectProfile(profile.id)
                             }
@@ -384,7 +443,8 @@ private struct ProfileRow: View {
 
 private struct ShortcutsView: View {
     @ObservedObject var preferences: KylianPreferencesController
-    @StateObject private var capture = ShortcutCaptureModel()
+    @StateObject private var standardCapture = ShortcutCaptureModel()
+    @StateObject private var composeCapture = ShortcutCaptureModel()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -406,12 +466,12 @@ private struct ShortcutsView: View {
                     Spacer(minLength: 16)
 
                     Button {
-                        capture.start { shortcut in
+                        standardCapture.start { shortcut in
                             _ = preferences.updateStandardDictationShortcut(shortcut)
                         }
                     } label: {
                         Text(
-                            capture.isCapturing
+                            standardCapture.isCapturing
                                 ? "Press a shortcut…"
                                 : preferences.standardDictationShortcut.displayString
                         )
@@ -421,7 +481,7 @@ private struct ShortcutsView: View {
                     .keyboardShortcut(.none)
 
                     Button("Reset to Default") {
-                        capture.stop()
+                        standardCapture.stop()
                         _ = preferences.resetStandardDictationShortcut()
                     }
                 }
@@ -434,8 +494,64 @@ private struct ShortcutsView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
+                    .stroke(
+                            standardCapture.isCapturing
+                                ? Color.accentColor.opacity(0.45)
+                                : Color.primary.opacity(0.08),
+                            lineWidth: 1
+                        )
+                )
+
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("AI Compose")
+                                .font(.callout.weight(.medium))
+
+                            if !preferences.isCleanupEnabled {
+                                Text("Unavailable")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        Text("Speak an instruction and its content together. Press Escape while recording to cancel.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 16)
+
+                    Button {
+                        composeCapture.start { shortcut in
+                            _ = preferences.updateAIComposeShortcut(shortcut)
+                        }
+                    } label: {
+                        Text(
+                            composeCapture.isCapturing
+                                ? "Press a shortcut…"
+                                : preferences.aiComposeShortcut.displayString
+                        )
+                        .font(.system(.callout, design: .monospaced).weight(.semibold))
+                        .frame(minWidth: 130)
+                    }
+                    .keyboardShortcut(.none)
+
+                    Button("Reset to Default") {
+                        composeCapture.stop()
+                        _ = preferences.resetAIComposeShortcut()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 76)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.primary.opacity(0.032))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
                         .stroke(
-                            capture.isCapturing
+                            composeCapture.isCapturing
                                 ? Color.accentColor.opacity(0.45)
                                 : Color.primary.opacity(0.08),
                             lineWidth: 1
@@ -443,7 +559,7 @@ private struct ShortcutsView: View {
                 )
             }
 
-            if let captureError = capture.errorMessage {
+            if let captureError = standardCapture.errorMessage ?? composeCapture.errorMessage {
                 Text(captureError)
                     .font(.callout)
                     .foregroundStyle(.orange)
@@ -461,7 +577,8 @@ private struct ShortcutsView: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onDisappear {
-            capture.stop()
+            standardCapture.stop()
+            composeCapture.stop()
         }
     }
 }
@@ -471,14 +588,16 @@ struct KylianSettingsView: View {
     @ObservedObject var preferences: KylianPreferencesController
     @ObservedObject var audioInputDevices: AudioInputDeviceController
     @ObservedObject var permissions: PermissionController
+    @ObservedObject var ollamaServer: OllamaServerController
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeader(title: "Settings", subtitle: "Local processing and permissions")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                PageHeader(title: "Settings", subtitle: "Local processing and permissions")
 
             SettingCard {
                 Toggle(
-                    "Use local AI cleanup",
+                    "Enable local AI features",
                     isOn: Binding(
                         get: { preferences.isCleanupEnabled },
                         set: { viewModel.setCleanupEnabled($0) }
@@ -488,11 +607,20 @@ struct KylianSettingsView: View {
 
                 Text(
                     preferences.isCleanupEnabled
-                        ? "Ollama cleans dictation using \(viewModel.effectiveProfileName). A temporary failure still uses the raw transcription."
-                        : "Raw mode is active. Kylian skips Ollama and remembers \(viewModel.activeProfileName) for later."
+                        ? "Standard Dictation never calls Ollama. Very Casual lowercases locally; the other profiles preserve the transcript. AI Compose uses Ollama while enabled."
+                        : "Standard Dictation remains local. AI Compose is unavailable until local AI features are enabled."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+                if !preferences.isCleanupEnabled {
+                    Label(
+                        "AI Compose is unavailable until local AI features are enabled again.",
+                        systemImage: "sparkles.square.filled.on.square"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                }
             }
 
             SettingCard {
@@ -588,10 +716,78 @@ struct KylianSettingsView: View {
 
                 Button("Refresh Engine Status") {
                     Task {
+                        await ollamaServer.refresh()
+                        if ollamaServer.state == .running, ollamaServer.modelsErrorMessage == nil {
+                            _ = preferences.selectAvailableAIModel(from: ollamaServer.models)
+                        }
                         await viewModel.refreshHealth()
                     }
                 }
                 .disabled(viewModel.isWorking)
+
+                HStack(spacing: 10) {
+                    Label("Ollama", systemImage: ollamaServer.state.systemImage)
+                    Text(ollamaServer.state.title)
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    if ollamaServer.canStart {
+                        Button("Start Ollama") {
+                            Task {
+                                await ollamaServer.start()
+                                if ollamaServer.state == .running, ollamaServer.modelsErrorMessage == nil {
+                                    _ = preferences.selectAvailableAIModel(from: ollamaServer.models)
+                                }
+                                await viewModel.refreshHealth()
+                            }
+                        }
+                    }
+                }
+
+                if !ollamaServer.models.isEmpty {
+                    Picker(
+                        "AI model",
+                        selection: Binding(
+                            get: {
+                                preferences.selectedAIModel
+                                    ?? ollamaServer.models.first?.name
+                                    ?? ""
+                            },
+                            set: { _ = preferences.setSelectedAIModel($0) }
+                        )
+                    ) {
+                        ForEach(ollamaServer.models) { model in
+                            Text(model.name)
+                                .tag(model.name)
+                        }
+                    }
+
+                    Text("Kylian will use the selected installed model for AI Compose and regeneration.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if ollamaServer.state == .running {
+                    Label(
+                        "No Ollama models are installed. Run `ollama pull <model>` and refresh.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                }
+
+                if let ollamaError = ollamaServer.errorMessage {
+                    Text(ollamaError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                }
+
+                if let modelsError = ollamaServer.modelsErrorMessage {
+                    Text(modelsError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                }
             }
 
             if let errorMessage = audioInputDevices.errorMessage
@@ -603,9 +799,11 @@ struct KylianSettingsView: View {
                     .foregroundStyle(.orange)
             }
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             audioInputDevices.refresh()
@@ -705,185 +903,342 @@ private struct HealthBadge: View {
     }
 }
 
-private struct HistoryItemView: View {
+private struct HistoryCard: View {
     let item: HistorySummary
-    let detail: HistoryDetail?
+    let isSelected: Bool
     let selectAction: () -> Void
     let deleteAction: () -> Void
 
-    private var isExpanded: Bool {
-        detail != nil
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button(action: selectAction) {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 6) {
+        Button(action: selectAction) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: item.mode.systemImage)
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(.tint)
+                        .frame(width: 24)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.mode.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
                         Text(item.textPreview.isEmpty ? "(empty)" : item.textPreview)
                             .font(.callout.weight(.medium))
-                            .lineLimit(2)
-
-                        HStack(spacing: 8) {
-                            Text(item.createdAt.historyDisplayDate)
-                            Text(item.profile)
-                            Text(item.language)
-                            Text("\(item.timings.totalMs) ms")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-
-                        HStack(spacing: 6) {
-                            if item.cleanupStatus == .failed {
-                                OutcomeBadge(
-                                    text: "Raw fallback",
-                                    systemImage: "waveform.badge.minus"
-                                )
-                            }
-                            if item.deliveryStatus == .copiedToClipboard {
-                                OutcomeBadge(
-                                    text: "Copied",
-                                    systemImage: "clipboard"
-                                )
-                            } else if item.deliveryStatus == .pending {
-                                OutcomeBadge(
-                                    text: "Delivery pending",
-                                    systemImage: "clock"
-                                )
-                            }
-                        }
+                            .lineLimit(4)
+                            .multilineTextAlignment(.leading)
                     }
 
-                    Spacer(minLength: 12)
+                    Spacer(minLength: 4)
 
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 3)
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.tint)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
-                Button(role: .destructive, action: deleteAction) {
-                    Label("Delete", systemImage: "trash")
+
+                HStack(spacing: 6) {
+                    Text(item.createdAt.historyDisplayDate)
+                    if item.mode == .standard, !item.profile.isEmpty {
+                        Text("·")
+                        Text(item.profile)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+                HStack(spacing: 5) {
+                    HistoryStatusBadges(item: item)
+                    if item.versionCount > 1 {
+                        OutcomeBadge(
+                            text: "v\(item.version) · \(item.versionCount) versions",
+                            systemImage: "square.stack.3d.up"
+                        )
+                    }
                 }
             }
-
-            if let detail {
-                Divider()
-                    .padding(.horizontal, 16)
-
-                HistoryDetailView(detail: detail, deleteAction: deleteAction)
-                    .padding(16)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(role: .destructive, action: deleteAction) {
+                Label("Delete", systemImage: "trash")
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(Color.primary.opacity(isExpanded ? 0.055 : 0.032))
+                .fill(Color.primary.opacity(isSelected ? 0.055 : 0.032))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(isExpanded ? Color.accentColor.opacity(0.28) : Color.primary.opacity(0.08), lineWidth: 1)
+                .stroke(isSelected ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08), lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 
-private struct HistoryDetailView: View {
-    let detail: HistoryDetail
-    let deleteAction: () -> Void
-    @State private var isShowingRaw = false
+private struct HistoryStatusBadges: View {
+    let item: HistorySummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Final")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
+        Group {
+            if item.mode == .aiCompose, item.composeStatus == .failed {
+                OutcomeBadge(text: "Compose failed", systemImage: "sparkles.square.filled.on.square")
+            } else if item.cleanupStatus == .failed {
+                OutcomeBadge(text: "Raw fallback", systemImage: "waveform.badge.minus")
+            } else if item.mode == .aiCompose, item.composeStatus == .applied {
+                OutcomeBadge(text: "Generated", systemImage: "sparkles")
+            }
 
-                Spacer()
+            switch item.deliveryStatus {
+            case .pending:
+                OutcomeBadge(text: "Delivery pending", systemImage: "clock")
+            case .inserted:
+                OutcomeBadge(text: "Inserted", systemImage: "checkmark.circle")
+            case .copiedToClipboard:
+                OutcomeBadge(text: "Copied", systemImage: "clipboard")
+            }
+        }
+    }
+}
 
-                Button(role: .destructive, action: deleteAction) {
-                    Label("Delete", systemImage: "trash")
+private struct HistoryDetailPanel: View {
+    let detail: HistoryDetail
+    @ObservedObject var viewModel: AppViewModel
+    @State private var editedText: String
+    @State private var selectedProfile: String
+
+    init(detail: HistoryDetail, viewModel: AppViewModel) {
+        self.detail = detail
+        self.viewModel = viewModel
+        _editedText = State(initialValue: detail.rawText)
+        _selectedProfile = State(initialValue: detail.profile)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: detail.mode.systemImage)
+                        .font(.title2.weight(.medium))
+                        .foregroundStyle(.tint)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(detail.mode.displayName)
+                            .font(.headline)
+                        Text("Version \(detail.version) · \(detail.createdAt.historyDisplayDate)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        Task {
+                            await viewModel.deleteHistory(id: detail.id)
+                        }
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .buttonStyle(.borderless)
                 }
-                .buttonStyle(.borderless)
-            }
 
-            Text(detail.finalText.isEmpty ? "(empty)" : detail.finalText)
-                .textSelection(.enabled)
-                .lineLimit(nil)
-
-            HStack(spacing: 8) {
-                Label(
-                    cleanupDescription,
-                    systemImage: detail.cleanupStatus == .failed
-                        ? "waveform.badge.minus"
-                        : "wand.and.stars"
-                )
-                Label(deliveryDescription, systemImage: deliverySystemImage)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-            if let rewriteErrorCode = detail.rewriteErrorCode {
-                Text("Cleanup fallback: \(rewriteErrorCode.rawValue)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    isShowingRaw.toggle()
+                HStack(spacing: 8) {
+                    HistoryDetailStatus(detail: detail)
+                    if detail.mode == .standard, !detail.profile.isEmpty {
+                        OutcomeBadge(text: detail.profile, systemImage: "person.text.rectangle")
+                    }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isShowingRaw ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 12)
 
-                    Text("Raw")
-                        .font(.callout.weight(.medium))
+                if let errorCode = detail.mode == .aiCompose
+                    ? detail.composeErrorCode?.rawValue
+                    : detail.rewriteErrorCode?.rawValue {
+                    Text("Safe error: \(errorCode)")
+                        .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
-            if isShowingRaw {
-                Text(detail.rawText.isEmpty ? "(empty)" : detail.rawText)
-                    .font(.body.monospaced())
-                    .textSelection(.enabled)
+                Text(detail.finalText.isEmpty ? "No generated result" : detail.finalText)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
                     .padding(12)
                     .background(
-                        RoundedRectangle(cornerRadius: 6)
+                        RoundedRectangle(cornerRadius: 8)
                             .fill(Color.primary.opacity(0.035))
                     )
+
+                HStack(spacing: 8) {
+                    Button {
+                        copyToPasteboard(detail.rawText)
+                    } label: {
+                        Label("Copy Raw", systemImage: "doc.on.doc")
+                    }
+                    .disabled(detail.rawText.isEmpty)
+
+                    Button {
+                        copyToPasteboard(detail.finalText)
+                    } label: {
+                        Label("Copy Result", systemImage: "square.on.square")
+                    }
+                    .disabled(detail.finalText.isEmpty)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(detail.mode == .aiCompose ? "Spoken request" : "Raw transcript")
+                        .font(.headline)
+
+                    TextEditor(text: $editedText)
+                        .font(.body.monospaced())
+                        .frame(minHeight: 120)
+                        .padding(4)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                        )
+
+                    if detail.mode == .standard {
+                        Picker("Profile", selection: $selectedProfile) {
+                            if !viewModel.profiles.contains(where: { $0.id == selectedProfile }) {
+                                Text(selectedProfile).tag(selectedProfile)
+                            }
+                            ForEach(viewModel.profiles) { profile in
+                                Text(profile.name).tag(profile.id)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    if detail.mode == .aiCompose && !viewModel.preferences.isCleanupEnabled {
+                        Label(
+                            "Enable local AI features to regenerate this request.",
+                            systemImage: "sparkles.square.filled.on.square"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    if let errorMessage = viewModel.regenerationErrorMessage {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+                    }
+
+                    Button {
+                        let edited = editedText == detail.rawText ? nil : editedText
+                        Task {
+                            _ = await viewModel.regenerateHistory(
+                                id: detail.id,
+                                editedText: edited,
+                                profile: detail.mode == .standard ? selectedProfile : nil
+                            )
+                        }
+                    } label: {
+                        Label(
+                            viewModel.isRegenerating ? "Regenerating…" : "Regenerate",
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                    }
+                    .disabled(
+                        viewModel.isRegenerating
+                            || editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || (detail.mode == .aiCompose && !viewModel.preferences.isCleanupEnabled)
+                    )
+                }
+
+                if detail.versions.count > 1 {
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Versions")
+                            .font(.headline)
+
+                        ForEach(detail.versions.sorted(by: { $0.version < $1.version })) { version in
+                            Button {
+                                Task {
+                                    await viewModel.selectHistoryVersion(id: version.id)
+                                }
+                            } label: {
+                                HStack {
+                                    Image(systemName: version.id == detail.id ? "checkmark.circle.fill" : "circle")
+                                    Text("Version \(version.version)")
+                                    Spacer()
+                                    Text(version.createdAt.historyDisplayDate)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text("Timing")
+                        .font(.caption.weight(.semibold))
+                    Text("Transcription \(detail.timings.transcriptionMs) ms · Processing \(detail.timings.rewriteMs) ms · Total \(detail.timings.totalMs) ms")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .padding(.trailing, 4)
+        }
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+private struct HistoryDetailStatus: View {
+    let detail: HistoryDetail
+
+    var body: some View {
+        Group {
+            if detail.mode == .aiCompose {
+                switch detail.composeStatus {
+                case .pending:
+                    OutcomeBadge(text: "Compose pending", systemImage: "clock")
+                case .applied:
+                    OutcomeBadge(text: "Generated", systemImage: "sparkles")
+                case .failed:
+                    OutcomeBadge(text: "Compose failed", systemImage: "exclamationmark.triangle")
+                case nil:
+                    OutcomeBadge(text: "Compose unavailable", systemImage: "questionmark")
+                }
+            } else {
+                OutcomeBadge(text: cleanupDescription, systemImage: cleanupSystemImage)
+            }
+
+            OutcomeBadge(text: deliveryDescription, systemImage: deliverySystemImage)
         }
     }
 
     private var cleanupDescription: String {
         switch detail.cleanupStatus {
         case .pending:
-            "Cleanup pending"
+            "Local formatting pending"
         case .applied:
-            "Cleanup applied"
+            "Local formatting applied"
         case .skipped:
-            "Raw mode"
+            "No local formatting"
         case .failed:
             "Used raw transcription"
         case .unknown:
-            "Legacy cleanup state"
+            "Legacy processing state"
         }
+    }
+
+    private var cleanupSystemImage: String {
+        detail.cleanupStatus == .failed ? "waveform.badge.minus" : "wand.and.stars"
     }
 
     private var deliveryDescription: String {
@@ -919,6 +1274,26 @@ private struct OutcomeBadge: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(Color.primary.opacity(0.055), in: Capsule())
+    }
+}
+
+private extension DictationMode {
+    var displayName: String {
+        switch self {
+        case .standard:
+            "Standard Dictation"
+        case .aiCompose:
+            "AI Compose"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .standard:
+            "mic.fill"
+        case .aiCompose:
+            "square.and.pencil"
+        }
     }
 }
 

@@ -2,6 +2,7 @@ import Foundation
 
 enum DictationMode: String, Codable, Hashable {
     case standard
+    case aiCompose = "ai_compose"
 }
 
 enum CleanupStatus: String, Codable, Hashable {
@@ -10,6 +11,19 @@ enum CleanupStatus: String, Codable, Hashable {
     case skipped
     case failed
     case unknown
+}
+
+enum ComposeStatus: String, Codable, Hashable {
+    case pending
+    case applied
+    case failed
+}
+
+enum ComposeErrorCode: String, Codable, Hashable {
+    case ollamaUnavailable = "ollama_unavailable"
+    case composeModelUnavailable = "compose_model_unavailable"
+    case composeTimeout = "compose_timeout"
+    case composeFailed = "compose_failed"
 }
 
 enum RewriteErrorCode: String, Codable, Hashable {
@@ -71,9 +85,14 @@ struct HistorySummary: Decodable, Identifiable, Hashable {
     let textPreview: String
     let cleanupStatus: CleanupStatus
     let rewriteErrorCode: RewriteErrorCode?
+    let composeStatus: ComposeStatus?
+    let composeErrorCode: ComposeErrorCode?
     let deliveryStatus: DeliveryStatus
     let timings: Timings
     let clientMetadata: ClientMetadata?
+    let revisionGroupId: UUID
+    let version: UInt32
+    let versionCount: UInt32
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -84,9 +103,46 @@ struct HistorySummary: Decodable, Identifiable, Hashable {
         case textPreview = "text_preview"
         case cleanupStatus = "cleanup_status"
         case rewriteErrorCode = "rewrite_error_code"
+        case composeStatus = "compose_status"
+        case composeErrorCode = "compose_error_code"
         case deliveryStatus = "delivery_status"
         case timings
         case clientMetadata = "client_metadata"
+        case revisionGroupId = "revision_group_id"
+        case version
+        case versionCount = "version_count"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        createdAt = try container.decode(String.self, forKey: .createdAt)
+        mode = try container.decode(DictationMode.self, forKey: .mode)
+        profile = try container.decode(String.self, forKey: .profile)
+        language = try container.decode(String.self, forKey: .language)
+        textPreview = try container.decode(String.self, forKey: .textPreview)
+        cleanupStatus = try container.decode(CleanupStatus.self, forKey: .cleanupStatus)
+        rewriteErrorCode = try container.decodeIfPresent(RewriteErrorCode.self, forKey: .rewriteErrorCode)
+        composeStatus = try container.decodeIfPresent(ComposeStatus.self, forKey: .composeStatus)
+        composeErrorCode = try container.decodeIfPresent(ComposeErrorCode.self, forKey: .composeErrorCode)
+        deliveryStatus = try container.decode(DeliveryStatus.self, forKey: .deliveryStatus)
+        timings = try container.decode(Timings.self, forKey: .timings)
+        clientMetadata = try container.decodeIfPresent(ClientMetadata.self, forKey: .clientMetadata)
+        revisionGroupId = try container.decodeIfPresent(UUID.self, forKey: .revisionGroupId) ?? id
+        version = try container.decodeIfPresent(UInt32.self, forKey: .version) ?? 1
+        versionCount = try container.decodeIfPresent(UInt32.self, forKey: .versionCount) ?? 1
+    }
+}
+
+struct HistoryVersionSummary: Decodable, Identifiable, Hashable {
+    let id: UUID
+    let version: UInt32
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case version
+        case createdAt = "created_at"
     }
 }
 
@@ -100,9 +156,15 @@ struct HistoryDetail: Decodable, Identifiable, Hashable {
     let finalText: String
     let cleanupStatus: CleanupStatus
     let rewriteErrorCode: RewriteErrorCode?
+    let composeStatus: ComposeStatus?
+    let composeErrorCode: ComposeErrorCode?
     let deliveryStatus: DeliveryStatus
     let timings: Timings
     let clientMetadata: ClientMetadata?
+    let revisionGroupId: UUID
+    let parentJobId: UUID?
+    let version: UInt32
+    let versions: [HistoryVersionSummary]
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -114,9 +176,37 @@ struct HistoryDetail: Decodable, Identifiable, Hashable {
         case finalText = "final_text"
         case cleanupStatus = "cleanup_status"
         case rewriteErrorCode = "rewrite_error_code"
+        case composeStatus = "compose_status"
+        case composeErrorCode = "compose_error_code"
         case deliveryStatus = "delivery_status"
         case timings
         case clientMetadata = "client_metadata"
+        case revisionGroupId = "revision_group_id"
+        case parentJobId = "parent_job_id"
+        case version
+        case versions
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        createdAt = try container.decode(String.self, forKey: .createdAt)
+        mode = try container.decode(DictationMode.self, forKey: .mode)
+        profile = try container.decode(String.self, forKey: .profile)
+        language = try container.decode(String.self, forKey: .language)
+        rawText = try container.decode(String.self, forKey: .rawText)
+        finalText = try container.decode(String.self, forKey: .finalText)
+        cleanupStatus = try container.decode(CleanupStatus.self, forKey: .cleanupStatus)
+        rewriteErrorCode = try container.decodeIfPresent(RewriteErrorCode.self, forKey: .rewriteErrorCode)
+        composeStatus = try container.decodeIfPresent(ComposeStatus.self, forKey: .composeStatus)
+        composeErrorCode = try container.decodeIfPresent(ComposeErrorCode.self, forKey: .composeErrorCode)
+        deliveryStatus = try container.decode(DeliveryStatus.self, forKey: .deliveryStatus)
+        timings = try container.decode(Timings.self, forKey: .timings)
+        clientMetadata = try container.decodeIfPresent(ClientMetadata.self, forKey: .clientMetadata)
+        revisionGroupId = try container.decodeIfPresent(UUID.self, forKey: .revisionGroupId) ?? id
+        parentJobId = try container.decodeIfPresent(UUID.self, forKey: .parentJobId)
+        version = try container.decodeIfPresent(UInt32.self, forKey: .version) ?? 1
+        versions = try container.decodeIfPresent([HistoryVersionSummary].self, forKey: .versions) ?? []
     }
 }
 
@@ -134,6 +224,8 @@ struct DictateResponse: Decodable {
     let language: String
     let cleanupStatus: CleanupStatus
     let rewriteErrorCode: RewriteErrorCode?
+    let composeStatus: ComposeStatus?
+    let composeErrorCode: ComposeErrorCode?
     let deliveryStatus: DeliveryStatus
     let timings: Timings
 
@@ -146,6 +238,8 @@ struct DictateResponse: Decodable {
         case language
         case cleanupStatus = "cleanup_status"
         case rewriteErrorCode = "rewrite_error_code"
+        case composeStatus = "compose_status"
+        case composeErrorCode = "compose_error_code"
         case deliveryStatus = "delivery_status"
         case timings
     }

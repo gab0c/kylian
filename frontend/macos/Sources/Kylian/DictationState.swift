@@ -7,12 +7,15 @@ struct RecordingFeedback: Equatable {
 
 enum DictationState: Equatable {
     case idle
-    case recording(RecordingFeedback)
-    case processing
+    case recording(RecordingFeedback, mode: DictationMode)
+    case processing(DictationMode)
     case inserted
     case usedRawTranscription
     case copiedToClipboard
     case cancelled
+    /// Composition failed after a successful transcription. The raw spoken
+    /// request was saved to history and nothing was inserted.
+    case composeFailed(String)
     case fatalFailure(String)
 }
 

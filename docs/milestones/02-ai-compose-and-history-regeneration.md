@@ -39,7 +39,7 @@ Milestone 01 must already provide:
 - A non-activating floating pill.
 - Text insertion and clipboard fallback.
 - Active-profile preferences.
-- Global AI cleanup enable/disable behavior.
+- Global local-AI feature enable/disable behavior.
 - Structured processing and delivery outcomes.
 - Raw transcript persistence after successful transcription.
 - A testable macOS dictation coordinator/state machine.
@@ -214,11 +214,11 @@ Fatal request, audio, and transcription failures continue to use the structured 
 
 ### Engine abstraction
 
-Keep Standard cleanup and AI Compose as distinct domain operations even if both initially call Ollama.
+Keep Standard local profile behavior and AI Compose as distinct domain operations. Standard Dictation must not call Ollama.
 
 The rewrite/composition boundary must support:
 
-- Standard profile cleanup.
+- Standard profile behavior through local transforms.
 - AI Compose from a spoken request.
 - History regeneration without audio.
 
@@ -255,7 +255,7 @@ For a Standard Dictation history entry:
 - Allow another built-in profile to be selected.
 - Allow editing a copy of the raw transcript.
 - Regenerate using the selected profile.
-- If AI is disabled, allow raw regeneration only if it provides a meaningful explicit user action; otherwise disable regeneration with a clear explanation.
+- Standard regeneration remains available while AI is disabled because it uses local profile behavior.
 
 Custom profiles remain out of scope.
 

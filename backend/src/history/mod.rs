@@ -13,18 +13,21 @@ pub use sqlite::SqliteHistoryRepository;
 #[serde(rename_all = "snake_case")]
 pub enum DictationMode {
     Standard,
+    AiCompose,
 }
 
 impl DictationMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Standard => "standard",
+            Self::AiCompose => "ai_compose",
         }
     }
 
     fn parse(value: &str) -> Result<Self, HistoryError> {
         match value {
             "standard" => Ok(Self::Standard),
+            "ai_compose" => Ok(Self::AiCompose),
             _ => Err(HistoryError::Failed),
         }
     }
@@ -103,6 +106,115 @@ impl From<&RewriteError> for RewriteErrorCode {
             RewriteError::ModelUnavailable => Self::RewriteModelUnavailable,
             RewriteError::Timeout(_) => Self::RewriteTimeout,
             RewriteError::Failed | RewriteError::InvalidConfig => Self::RewriteFailed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeStatus {
+    Pending,
+    Applied,
+    Failed,
+}
+
+impl ComposeStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Applied => "applied",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, HistoryError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "applied" => Ok(Self::Applied),
+            "failed" => Ok(Self::Failed),
+            _ => Err(HistoryError::Failed),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum ComposeErrorCode {
+    #[serde(rename = "ollama_unavailable")]
+    OllamaUnavailable,
+    #[serde(rename = "compose_model_unavailable")]
+    ComposeModelUnavailable,
+    #[serde(rename = "compose_timeout")]
+    ComposeTimeout,
+    #[serde(rename = "compose_failed")]
+    ComposeFailed,
+}
+
+impl ComposeErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OllamaUnavailable => "ollama_unavailable",
+            Self::ComposeModelUnavailable => "compose_model_unavailable",
+            Self::ComposeTimeout => "compose_timeout",
+            Self::ComposeFailed => "compose_failed",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, HistoryError> {
+        match value {
+            "ollama_unavailable" => Ok(Self::OllamaUnavailable),
+            "compose_model_unavailable" => Ok(Self::ComposeModelUnavailable),
+            "compose_timeout" => Ok(Self::ComposeTimeout),
+            "compose_failed" => Ok(Self::ComposeFailed),
+            _ => Err(HistoryError::Failed),
+        }
+    }
+}
+
+impl From<&RewriteError> for ComposeErrorCode {
+    fn from(error: &RewriteError) -> Self {
+        match error {
+            RewriteError::OllamaUnavailable => Self::OllamaUnavailable,
+            RewriteError::ModelUnavailable => Self::ComposeModelUnavailable,
+            RewriteError::Timeout(_) => Self::ComposeTimeout,
+            RewriteError::Failed | RewriteError::InvalidConfig => Self::ComposeFailed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ComposeOutcome {
+    Pending,
+    Applied,
+    Failed(ComposeErrorCode),
+}
+
+impl ComposeOutcome {
+    pub fn status(self) -> ComposeStatus {
+        match self {
+            Self::Pending => ComposeStatus::Pending,
+            Self::Applied => ComposeStatus::Applied,
+            Self::Failed(_) => ComposeStatus::Failed,
+        }
+    }
+
+    pub fn error_code(self) -> Option<ComposeErrorCode> {
+        match self {
+            Self::Failed(code) => Some(code),
+            Self::Pending | Self::Applied => None,
+        }
+    }
+
+    pub(crate) fn from_storage(
+        status: &str,
+        error_code: Option<&str>,
+    ) -> Result<Self, HistoryError> {
+        let status = ComposeStatus::parse(status)?;
+        let error_code = error_code.map(ComposeErrorCode::parse).transpose()?;
+        match (status, error_code) {
+            (ComposeStatus::Pending, None) => Ok(Self::Pending),
+            (ComposeStatus::Applied, None) => Ok(Self::Applied),
+            (ComposeStatus::Failed, Some(code)) => Ok(Self::Failed(code)),
+            _ => Err(HistoryError::Failed),
         }
     }
 }
@@ -220,10 +332,26 @@ pub struct DictationJob {
     pub raw_text: String,
     pub final_text: String,
     pub cleanup: CleanupOutcome,
+    pub compose: Option<ComposeOutcome>,
     pub delivery_status: DeliveryStatus,
     pub timings: Timings,
     pub client_name: Option<String>,
     pub client_platform: Option<String>,
+    pub revision_group_id: Uuid,
+    pub parent_job_id: Option<Uuid>,
+    pub version: u32,
+}
+
+impl DictationJob {
+    /// The most useful preview basis: the final result when one exists,
+    /// otherwise the raw transcript or spoken request.
+    pub fn preview_basis(&self) -> &str {
+        if self.final_text.trim().is_empty() {
+            &self.raw_text
+        } else {
+            &self.final_text
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -233,8 +361,14 @@ pub struct HistoryPage {
 }
 
 #[derive(Clone, Debug)]
+pub struct HistoryListItem {
+    pub job: DictationJob,
+    pub version_count: u32,
+}
+
+#[derive(Clone, Debug)]
 pub struct HistoryResult {
-    pub items: Vec<DictationJob>,
+    pub items: Vec<HistoryListItem>,
     pub total: u64,
 }
 
@@ -249,6 +383,10 @@ pub trait HistoryRepository: Send + Sync {
     ) -> Result<bool, HistoryError>;
     async fn list(&self, page: HistoryPage) -> Result<HistoryResult, HistoryError>;
     async fn get(&self, id: Uuid) -> Result<Option<DictationJob>, HistoryError>;
+    async fn list_versions(
+        &self,
+        revision_group_id: Uuid,
+    ) -> Result<Vec<DictationJob>, HistoryError>;
     async fn delete(&self, id: Uuid) -> Result<bool, HistoryError>;
     async fn health(&self) -> Result<(), HistoryError>;
 }
@@ -278,6 +416,13 @@ impl HistoryRepository for DisabledHistoryRepository {
     }
 
     async fn get(&self, _id: Uuid) -> Result<Option<DictationJob>, HistoryError> {
+        Err(HistoryError::Disabled)
+    }
+
+    async fn list_versions(
+        &self,
+        _revision_group_id: Uuid,
+    ) -> Result<Vec<DictationJob>, HistoryError> {
         Err(HistoryError::Disabled)
     }
 

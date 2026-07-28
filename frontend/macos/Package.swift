@@ -13,13 +13,19 @@ let package = Package(
             targets: ["Kylian"]
         )
     ],
+    dependencies: [
+        .package(url: "https://github.com/swiftlang/swift-testing.git", from: "0.13.0")
+    ],
     targets: [
         .executableTarget(
             name: "Kylian"
         ),
         .testTarget(
             name: "KylianTests",
-            dependencies: ["Kylian"]
+            dependencies: [
+                "Kylian",
+                .product(name: "Testing", package: "swift-testing")
+            ]
         )
     ]
 )

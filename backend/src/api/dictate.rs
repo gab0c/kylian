@@ -12,10 +12,10 @@ use uuid::Uuid;
 use crate::{
     api::models::{ClientMetadata, DictateResponse},
     audio::{extension_for_content_type, is_supported_content_type, UploadedAudio},
-    config::validate_language,
+    config::{validate_language, validate_ollama_model},
     errors::{ApiError, AudioError, HistoryError, TranscriptionError},
     history::{
-        CleanupOutcome, DeliveryStatus, DictationJob, DictationMode, RewriteErrorCode, Timings,
+        CleanupOutcome, ComposeOutcome, DeliveryStatus, DictationJob, DictationMode, Timings,
     },
     profiles::Profile,
     AppState,
@@ -24,9 +24,11 @@ use crate::{
 #[derive(Default)]
 struct DictateForm {
     audio: Option<UploadedAudio>,
+    mode: Option<String>,
     profile: Option<String>,
     language: Option<String>,
     rewrite: Option<bool>,
+    model: Option<String>,
     client_metadata: Option<ClientMetadata>,
 }
 
@@ -42,9 +44,33 @@ pub async fn dictate(
         }
     })?;
     let mut form = parse_multipart(multipart, state.config.server.max_upload_bytes).await?;
+    let mode = parse_mode(form.mode.as_deref())?;
+    if let Some(model) = form.model.as_mut() {
+        if !validate_ollama_model(model) {
+            return Err(ApiError::InvalidRequest);
+        }
+        *model = model.trim().to_string();
+    }
+    if mode == DictationMode::AiCompose {
+        // Profile selection and the rewrite toggle only make sense for
+        // Standard Dictation. AI Compose never uses the active profile.
+        if form.profile.is_some() || form.rewrite.is_some() {
+            return Err(ApiError::InvalidRequest);
+        }
+        if !state.config.rewrite.enabled {
+            return Err(ApiError::AiEngineDisabled);
+        }
+    } else if form.model.is_some() {
+        return Err(ApiError::InvalidRequest);
+    }
     let upload = form.audio.take().ok_or(ApiError::MissingAudio)?;
-    let profile_value = form.profile.as_deref().unwrap_or("default");
-    let profile = Profile::parse(profile_value).map_err(|_| ApiError::InvalidProfile)?;
+    let profile = match mode {
+        DictationMode::Standard => {
+            let profile_value = form.profile.as_deref().unwrap_or("default");
+            Profile::parse(profile_value).map_err(|_| ApiError::InvalidProfile)?
+        }
+        DictationMode::AiCompose => Profile::Default,
+    };
     let language = form
         .language
         .unwrap_or_else(|| state.config.transcription.default_language.clone());
@@ -69,12 +95,27 @@ pub async fn dictate(
     let mut job = DictationJob {
         id,
         created_at: Utc::now(),
-        mode: DictationMode::Standard,
-        profile: profile.id().to_string(),
+        mode,
+        profile: match mode {
+            DictationMode::Standard => profile.id().to_string(),
+            DictationMode::AiCompose => String::new(),
+        },
         language: language.clone(),
         raw_text: transcript.raw_text.clone(),
-        final_text: transcript.raw_text,
-        cleanup: CleanupOutcome::Pending,
+        final_text: match mode {
+            DictationMode::Standard => transcript.raw_text,
+            // AI Compose leaves the final output absent until the engine
+            // returns a result. The raw request is never a fallback.
+            DictationMode::AiCompose => String::new(),
+        },
+        cleanup: match mode {
+            DictationMode::Standard => CleanupOutcome::Pending,
+            DictationMode::AiCompose => CleanupOutcome::Skipped,
+        },
+        compose: match mode {
+            DictationMode::Standard => None,
+            DictationMode::AiCompose => Some(ComposeOutcome::Pending),
+        },
         delivery_status: DeliveryStatus::Pending,
         timings: Timings {
             transcription_ms,
@@ -89,25 +130,44 @@ pub async fn dictate(
             .client_metadata
             .as_ref()
             .and_then(|metadata| metadata.platform.clone()),
+        revision_group_id: id,
+        parent_job_id: None,
+        version: 1,
     };
     state.history.insert(&job).await?;
 
-    let should_rewrite = state.config.rewrite.enabled && form.rewrite.unwrap_or(true);
-    let rewrite_start = Instant::now();
-    if should_rewrite {
-        match state.rewrite.rewrite(&job.raw_text, profile).await {
-            Ok(final_text) => {
-                job.final_text = final_text;
+    let cleanup_start = Instant::now();
+    match mode {
+        DictationMode::Standard => {
+            let local_text = if form.rewrite.unwrap_or(true) {
+                profile.apply_local(&job.raw_text)
+            } else {
+                job.raw_text.clone()
+            };
+            if local_text == job.raw_text {
+                job.cleanup = CleanupOutcome::Skipped;
+            } else {
+                job.final_text = local_text;
                 job.cleanup = CleanupOutcome::Applied;
             }
-            Err(error) => {
-                job.final_text.clone_from(&job.raw_text);
-                job.cleanup = CleanupOutcome::Failed(RewriteErrorCode::from(&error));
-            }
+            job.timings.rewrite_ms = elapsed_ms(cleanup_start);
         }
-        job.timings.rewrite_ms = elapsed_ms(rewrite_start);
-    } else {
-        job.cleanup = CleanupOutcome::Skipped;
+        DictationMode::AiCompose => {
+            match state
+                .rewrite
+                .compose_with_model(&job.raw_text, form.model.as_deref())
+                .await
+            {
+                Ok(composed) => {
+                    job.final_text = composed;
+                    job.compose = Some(ComposeOutcome::Applied);
+                }
+                Err(error) => {
+                    job.compose = Some(ComposeOutcome::Failed((&error).into()));
+                }
+            }
+            job.timings.rewrite_ms = elapsed_ms(cleanup_start);
+        }
     }
     job.timings.total_ms = elapsed_ms(total_start);
 
@@ -115,24 +175,15 @@ pub async fn dictate(
         return Err(HistoryError::NotFound.into());
     }
 
-    let timings = Timings {
-        transcription_ms,
-        rewrite_ms: job.timings.rewrite_ms,
-        total_ms: job.timings.total_ms,
-    };
+    Ok(Json(DictateResponse::from(job)))
+}
 
-    Ok(Json(DictateResponse {
-        id,
-        mode: job.mode,
-        raw_text: job.raw_text,
-        final_text: job.final_text,
-        profile: job.profile,
-        language,
-        cleanup_status: job.cleanup.status(),
-        rewrite_error_code: job.cleanup.error_code(),
-        delivery_status: job.delivery_status,
-        timings,
-    }))
+fn parse_mode(value: Option<&str>) -> Result<DictationMode, ApiError> {
+    match value {
+        None | Some("standard") => Ok(DictationMode::Standard),
+        Some("ai_compose") => Ok(DictationMode::AiCompose),
+        Some(_) => Err(ApiError::InvalidRequest),
+    }
 }
 
 async fn parse_multipart(
@@ -189,6 +240,12 @@ async fn parse_multipart(
                     size_bytes,
                 });
             }
+            "mode" => {
+                if form.mode.is_some() {
+                    return Err(ApiError::InvalidRequest);
+                }
+                form.mode = Some(read_text_field(field).await?);
+            }
             "profile" => {
                 if form.profile.is_some() {
                     return Err(ApiError::InvalidRequest);
@@ -211,6 +268,12 @@ async fn parse_multipart(
                     "false" => false,
                     _ => return Err(ApiError::InvalidRequest),
                 });
+            }
+            "model" => {
+                if form.model.is_some() {
+                    return Err(ApiError::InvalidRequest);
+                }
+                form.model = Some(read_text_field(field).await?);
             }
             "client_metadata" => {
                 if form.client_metadata.is_some() {

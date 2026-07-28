@@ -14,12 +14,16 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var profiles: [RewriteProfile] = []
     @Published private(set) var historyItems: [HistorySummary] = []
     @Published private(set) var selectedHistory: HistoryDetail?
+    @Published private(set) var isRegenerating = false
+    @Published private(set) var regenerationErrorMessage: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var isWorking = false
 
     let preferences: KylianPreferencesController
 
     private let api: any DictationAPIClient
+    private var historyOffset: UInt32 = 0
+    private var historyTotal: UInt64 = 0
 
     init(
         api: any DictationAPIClient,
@@ -34,9 +38,6 @@ final class AppViewModel: ObservableObject {
     }
 
     var effectiveProfileName: String {
-        guard preferences.isCleanupEnabled else {
-            return "Raw"
-        }
         return activeProfileName
     }
 
@@ -75,10 +76,25 @@ final class AppViewModel: ObservableObject {
     func refreshHistory() async {
         await perform {
             let response = try await api.history(limit: 25, offset: 0)
-            historyItems = response.items
-            if let selectedHistory, !historyItems.contains(where: { $0.id == selectedHistory.id }) {
-                self.selectedHistory = nil
-            }
+            applyHistoryPage(response)
+        }
+    }
+
+    var canLoadMoreHistory: Bool {
+        UInt64(historyItems.count) < historyTotal
+    }
+
+    func loadMoreHistory() async {
+        guard canLoadMoreHistory, !isWorking else {
+            return
+        }
+
+        await perform {
+            let response = try await api.history(limit: 25, offset: historyOffset)
+            let existingIDs = Set(historyItems.map(\.id))
+            historyItems.append(contentsOf: response.items.filter { !existingIDs.contains($0.id) })
+            historyOffset = UInt32(historyItems.count)
+            historyTotal = response.total
         }
     }
 
@@ -98,19 +114,59 @@ final class AppViewModel: ObservableObject {
         await loadHistoryDetail(id: id)
     }
 
+    func selectHistoryVersion(id: UUID) async {
+        await loadHistoryDetail(id: id)
+    }
+
+    func closeHistoryDetail() {
+        selectedHistory = nil
+        regenerationErrorMessage = nil
+    }
+
+    @discardableResult
+    func regenerateHistory(
+        id: UUID,
+        editedText: String?,
+        profile: String?
+    ) async -> Bool {
+        guard !isRegenerating else {
+            return false
+        }
+
+        isRegenerating = true
+        regenerationErrorMessage = nil
+        defer {
+            isRegenerating = false
+        }
+
+        do {
+            selectedHistory = try await api.regenerateHistory(
+                id: id,
+                editedText: editedText,
+                profile: profile
+            )
+            await refreshHistory()
+            return true
+        } catch {
+            regenerationErrorMessage = DictationClientError.failureMessage(for: error)
+            return false
+        }
+    }
+
+    func clearRegenerationError() {
+        regenerationErrorMessage = nil
+    }
+
     func deleteHistory(id: UUID) async {
         await perform {
             try await api.deleteHistory(id: id)
-            historyItems.removeAll { $0.id == id }
-            if selectedHistory?.id == id {
-                selectedHistory = nil
-            }
+            let response = try await api.history(limit: 25, offset: 0)
+            applyHistoryPage(response)
         }
     }
 
     func selectProfile(_ profileID: String) {
-        guard preferences.isCleanupEnabled,
-              profiles.contains(where: { $0.id == profileID }) else {
+        guard profiles.contains(where: { $0.id == profileID }) else {
             return
         }
         _ = preferences.setActiveProfileID(profileID)
@@ -137,6 +193,15 @@ final class AppViewModel: ObservableObject {
             try await operation()
         } catch {
             errorMessage = DictationClientError.failureMessage(for: error)
+        }
+    }
+
+    private func applyHistoryPage(_ response: HistoryListResponse) {
+        historyItems = response.items
+        historyOffset = UInt32(response.items.count)
+        historyTotal = response.total
+        if let selectedHistory, !historyItems.contains(where: { $0.id == selectedHistory.id }) {
+            self.selectedHistory = nil
         }
     }
 }

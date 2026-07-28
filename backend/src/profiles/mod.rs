@@ -57,19 +57,26 @@ impl Profile {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Default => "Light, natural cleanup that preserves tone and meaning",
-            Self::Casual => "Relaxed conversational wording that preserves meaning",
-            Self::VeryCasual => {
-                "Lowercase, very informal current wording without invented slang or intent"
-            }
-            Self::Formal => "Polished, professional wording without added facts",
-            Self::Happy => "Warm, positive wording that preserves the underlying message",
-            Self::SummaryNotes => "A concise summary or structured notes with useful bullets",
+            Self::Default => "Preserve the transcription without AI rewriting",
+            Self::Casual => "Preserve conversational wording without AI rewriting",
+            Self::VeryCasual => "Lowercase the transcription locally without AI rewriting",
+            Self::Formal => "Preserve the transcription without AI rewriting",
+            Self::Happy => "Preserve the transcription without AI rewriting",
+            Self::SummaryNotes => "Preserve the transcription without AI rewriting",
         }
     }
 
     pub fn rewrites(self) -> bool {
-        true
+        matches!(self, Self::VeryCasual)
+    }
+
+    pub fn apply_local(self, raw_text: &str) -> String {
+        match self {
+            Self::VeryCasual => raw_text.to_lowercase(),
+            Self::Default | Self::Casual | Self::Formal | Self::Happy | Self::SummaryNotes => {
+                raw_text.to_string()
+            }
+        }
     }
 }
 

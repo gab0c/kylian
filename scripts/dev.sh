@@ -206,7 +206,7 @@ component_guidance() {
       echo "    Run scripts/bootstrap-whisper-cpp.sh or set LOCAL_DICTATION_WHISPER_MODEL."
       ;;
     ollama)
-      echo "    Start Ollama and pull the configured model yourself, or disable local AI cleanup."
+      echo "    Start Ollama and pull the configured model yourself, or disable local AI features."
       ;;
     history)
       echo "    Check the configured SQLite path and its directory permissions."
@@ -239,7 +239,7 @@ explain_health() {
 
   if [[ "$status" == "degraded" ]]; then
     echo "Kylian will still launch. FFmpeg, whisper, and the model are required for dictation;"
-    echo "an unavailable Ollama service uses raw-transcription fallback."
+    echo "Standard Dictation remains local; AI Compose reports a typed failure until Ollama is ready."
   fi
 }
 

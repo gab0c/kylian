@@ -46,14 +46,66 @@ impl OllamaRewriteEngine {
 #[async_trait]
 impl RewriteEngine for OllamaRewriteEngine {
     async fn rewrite(&self, raw_text: &str, profile: Profile) -> Result<String, RewriteError> {
+        self.generate(
+            prompts::SYSTEM_PROMPT,
+            prompts::build_prompt(raw_text, profile),
+            None,
+        )
+        .await
+    }
+
+    async fn compose(&self, request: &str) -> Result<String, RewriteError> {
+        self.generate(
+            prompts::COMPOSE_SYSTEM_PROMPT,
+            prompts::build_compose_prompt(request),
+            None,
+        )
+        .await
+    }
+
+    async fn rewrite_with_model(
+        &self,
+        raw_text: &str,
+        profile: Profile,
+        model: Option<&str>,
+    ) -> Result<String, RewriteError> {
+        self.generate(
+            prompts::SYSTEM_PROMPT,
+            prompts::build_prompt(raw_text, profile),
+            model,
+        )
+        .await
+    }
+
+    async fn compose_with_model(
+        &self,
+        request: &str,
+        model: Option<&str>,
+    ) -> Result<String, RewriteError> {
+        self.generate(
+            prompts::COMPOSE_SYSTEM_PROMPT,
+            prompts::build_compose_prompt(request),
+            model,
+        )
+        .await
+    }
+}
+
+impl OllamaRewriteEngine {
+    async fn generate(
+        &self,
+        system: &'static str,
+        prompt: String,
+        model: Option<&str>,
+    ) -> Result<String, RewriteError> {
         let url = format!(
             "{}/api/generate",
             self.config.base_url.trim_end_matches('/')
         );
         let request = GenerateRequest {
-            model: &self.config.model,
-            system: prompts::SYSTEM_PROMPT,
-            prompt: prompts::build_prompt(raw_text, profile),
+            model: model.unwrap_or(&self.config.model),
+            system,
+            prompt,
             stream: false,
             options: GenerateOptions {
                 temperature: 0.0,

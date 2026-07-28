@@ -22,4 +22,8 @@ pub fn routes() -> Router<AppState> {
             get(history::get_history).delete(history::delete_history),
         )
         .route("/v1/history/:id/delivery", put(history::update_delivery))
+        .route(
+            "/v1/history/:id/regenerate",
+            post(history::regenerate_history),
+        )
 }

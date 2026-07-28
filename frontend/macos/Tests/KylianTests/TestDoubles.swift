@@ -47,25 +47,60 @@ final class InMemoryPreferencesStore: KylianPreferencesStoring {
 
 @MainActor
 final class FakeGlobalShortcutRegistrar: GlobalShortcutRegistering {
-    private(set) var configuredShortcut: KeyboardShortcut?
-    private(set) var activeShortcut: KeyboardShortcut?
     private(set) var isPaused = false
-    var eventHandler: ((GlobalShortcutEvent) -> Void)?
+    var eventHandler: ((KylianShortcutAction, GlobalShortcutEvent) -> Void)?
+
+    private var configuredShortcuts: [KylianShortcutAction: KeyboardShortcut] = [:]
+    private var suspendedActions: Set<KylianShortcutAction> = []
 
     var replacementAttempts: [KeyboardShortcut] = []
+    var suspensionChanges: [(action: KylianShortcutAction, suspended: Bool)] = []
     var nextReplacementError: Error?
     var nextPauseError: Error?
+    var nextSuspensionError: Error?
 
-    func replaceShortcut(_ shortcut: KeyboardShortcut) throws {
+    // Convenience accessors retained for the Standard Dictation tests while
+    // the fake also tracks the independent AI Compose registration.
+    var configuredShortcut: KeyboardShortcut? {
+        configuredShortcut(for: .standardDictation)
+    }
+
+    var activeShortcut: KeyboardShortcut? {
+        activeShortcut(for: .standardDictation)
+    }
+
+    func configuredShortcut(for action: KylianShortcutAction) -> KeyboardShortcut? {
+        configuredShortcuts[action]
+    }
+
+    func activeShortcut(for action: KylianShortcutAction) -> KeyboardShortcut? {
+        guard !isPaused, !suspendedActions.contains(action) else {
+            return nil
+        }
+        return configuredShortcuts[action]
+    }
+
+    func replaceShortcut(_ shortcut: KeyboardShortcut, for action: KylianShortcutAction) throws {
         replacementAttempts.append(shortcut)
         if let nextReplacementError {
             self.nextReplacementError = nil
             throw nextReplacementError
         }
 
-        configuredShortcut = shortcut
-        if !isPaused {
-            activeShortcut = shortcut
+        configuredShortcuts[action] = shortcut
+    }
+
+    func setActionSuspended(_ suspended: Bool, for action: KylianShortcutAction) throws {
+        suspensionChanges.append((action, suspended))
+        if let nextSuspensionError {
+            self.nextSuspensionError = nil
+            throw nextSuspensionError
+        }
+
+        if suspended {
+            suspendedActions.insert(action)
+        } else {
+            suspendedActions.remove(action)
         }
     }
 
@@ -76,11 +111,9 @@ final class FakeGlobalShortcutRegistrar: GlobalShortcutRegistering {
         }
 
         isPaused = shouldPause
-        activeShortcut = shouldPause ? nil : configuredShortcut
     }
 
     func unregister() throws {
-        activeShortcut = nil
         isPaused = true
     }
 }
@@ -90,10 +123,16 @@ final class FakeDictationAPIClient: DictationAPIClient {
     var healthResult: Result<HealthResponse, Error> = .failure(TestFailure.notImplemented)
     var profilesResult: Result<ProfilesResponse, Error> = .failure(TestFailure.notImplemented)
     var historyResult: Result<HistoryListResponse, Error> = .failure(TestFailure.notImplemented)
+    var historyDetailResults: [UUID: Result<HistoryDetail, Error>] = [:]
+    var regenerateResults: [Result<HistoryDetail, Error>] = []
 
     private(set) var healthCallCount = 0
     private(set) var profilesCallCount = 0
     private(set) var historyCallCount = 0
+    private(set) var historyDetailCallCount = 0
+    private(set) var deleteHistoryCalls: [UUID] = []
+    private(set) var regenerateCalls: [(id: UUID, editedText: String?, profile: String?)] = []
+    private(set) var deliveryReports: [(id: UUID, status: DeliveryStatus)] = []
 
     func health() async throws -> HealthResponse {
         healthCallCount += 1
@@ -111,23 +150,35 @@ final class FakeDictationAPIClient: DictationAPIClient {
     }
 
     func historyDetail(id: UUID) async throws -> HistoryDetail {
-        throw TestFailure.notImplemented
+        historyDetailCallCount += 1
+        guard let result = historyDetailResults[id] else {
+            throw TestFailure.notImplemented
+        }
+        return try result.get()
     }
 
     func deleteHistory(id: UUID) async throws {
-        throw TestFailure.notImplemented
+        deleteHistoryCalls.append(id)
     }
 
     func dictate(
         audioURL: URL,
-        profile: String,
-        language: String,
-        rewrite: Bool
+        submission: DictationSubmission,
+        language: String
     ) async throws -> DictateResponse {
         throw TestFailure.notImplemented
     }
 
     func updateDelivery(id: UUID, status: DeliveryStatus) async throws -> DeliveryUpdateResponse {
-        throw TestFailure.notImplemented
+        deliveryReports.append((id, status))
+        return DeliveryUpdateResponse(id: id, deliveryStatus: status)
+    }
+
+    func regenerateHistory(id: UUID, editedText: String?, profile: String?) async throws -> HistoryDetail {
+        regenerateCalls.append((id, editedText, profile))
+        guard !regenerateResults.isEmpty else {
+            throw TestFailure.notImplemented
+        }
+        return try regenerateResults.removeFirst().get()
     }
 }

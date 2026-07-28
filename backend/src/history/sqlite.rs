@@ -8,8 +8,8 @@ use uuid::Uuid;
 use crate::{
     errors::HistoryError,
     history::{
-        CleanupOutcome, DeliveryOutcome, DeliveryStatus, DictationJob, DictationMode, HistoryPage,
-        HistoryRepository, HistoryResult, Timings,
+        CleanupOutcome, ComposeOutcome, DeliveryOutcome, DeliveryStatus, DictationJob,
+        DictationMode, HistoryListItem, HistoryPage, HistoryRepository, HistoryResult, Timings,
     },
 };
 
@@ -74,9 +74,26 @@ impl SqliteHistoryRepository {
         let rewrite_error_code: Option<String> = row
             .try_get("rewrite_error_code")
             .map_err(|_| HistoryError::Failed)?;
+        let compose_status: Option<String> = row
+            .try_get("compose_status")
+            .map_err(|_| HistoryError::Failed)?;
+        let compose_error_code: Option<String> = row
+            .try_get("compose_error_code")
+            .map_err(|_| HistoryError::Failed)?;
         let delivery_status: String = row
             .try_get("delivery_status")
             .map_err(|_| HistoryError::Failed)?;
+        let revision_group_id: String = row
+            .try_get("revision_group_id")
+            .map_err(|_| HistoryError::Failed)?;
+        let parent_job_id: Option<String> = row
+            .try_get("parent_job_id")
+            .map_err(|_| HistoryError::Failed)?;
+        let version: i64 = row.try_get("version").map_err(|_| HistoryError::Failed)?;
+
+        let compose = compose_status
+            .map(|status| ComposeOutcome::from_storage(&status, compose_error_code.as_deref()))
+            .transpose()?;
 
         Ok(DictationJob {
             id: Uuid::parse_str(&id).map_err(|_| HistoryError::Failed)?,
@@ -89,6 +106,7 @@ impl SqliteHistoryRepository {
                 .try_get("final_text")
                 .map_err(|_| HistoryError::Failed)?,
             cleanup: CleanupOutcome::from_storage(&cleanup_status, rewrite_error_code.as_deref())?,
+            compose,
             delivery_status: DeliveryStatus::parse(&delivery_status)?,
             timings: Timings {
                 transcription_ms: read_timing(&row, "transcription_ms")?,
@@ -101,22 +119,39 @@ impl SqliteHistoryRepository {
             client_platform: row
                 .try_get("client_platform")
                 .map_err(|_| HistoryError::Failed)?,
+            revision_group_id: Uuid::parse_str(&revision_group_id)
+                .map_err(|_| HistoryError::Failed)?,
+            parent_job_id: parent_job_id
+                .map(|value| Uuid::parse_str(&value).map_err(|_| HistoryError::Failed))
+                .transpose()?,
+            version: version.try_into().map_err(|_| HistoryError::Failed)?,
         })
     }
 }
+
+const JOB_COLUMNS: &str = r#"id, created_at, mode, profile, language, raw_text, final_text,
+       cleanup_status, rewrite_error_code, compose_status, compose_error_code,
+       delivery_status, transcription_ms, rewrite_ms, total_ms,
+       client_name, client_platform, revision_group_id, parent_job_id, version"#;
 
 #[async_trait]
 impl HistoryRepository for SqliteHistoryRepository {
     async fn insert(&self, job: &DictationJob) -> Result<(), HistoryError> {
         let rewrite_error_code = job.cleanup.error_code().map(|code| code.as_str());
+        let compose_status = job.compose.map(|outcome| outcome.status().as_str());
+        let compose_error_code = job
+            .compose
+            .and_then(|outcome| outcome.error_code())
+            .map(|code| code.as_str());
         sqlx::query(
             r#"
             INSERT INTO dictation_jobs (
                 id, created_at, mode, profile, language, raw_text, final_text,
-                cleanup_status, rewrite_error_code, delivery_status,
-                transcription_ms, rewrite_ms, total_ms, client_name, client_platform
+                cleanup_status, rewrite_error_code, compose_status, compose_error_code,
+                delivery_status, transcription_ms, rewrite_ms, total_ms,
+                client_name, client_platform, revision_group_id, parent_job_id, version
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(job.id.to_string())
@@ -128,12 +163,17 @@ impl HistoryRepository for SqliteHistoryRepository {
         .bind(&job.final_text)
         .bind(job.cleanup.status().as_str())
         .bind(rewrite_error_code)
+        .bind(compose_status)
+        .bind(compose_error_code)
         .bind(job.delivery_status.as_str())
         .bind(timing_to_i64(job.timings.transcription_ms)?)
         .bind(timing_to_i64(job.timings.rewrite_ms)?)
         .bind(timing_to_i64(job.timings.total_ms)?)
         .bind(&job.client_name)
         .bind(&job.client_platform)
+        .bind(job.revision_group_id.to_string())
+        .bind(job.parent_job_id.map(|id| id.to_string()))
+        .bind(i64::from(job.version))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -141,12 +181,19 @@ impl HistoryRepository for SqliteHistoryRepository {
 
     async fn update_processing(&self, job: &DictationJob) -> Result<bool, HistoryError> {
         let rewrite_error_code = job.cleanup.error_code().map(|code| code.as_str());
+        let compose_status = job.compose.map(|outcome| outcome.status().as_str());
+        let compose_error_code = job
+            .compose
+            .and_then(|outcome| outcome.error_code())
+            .map(|code| code.as_str());
         let result = sqlx::query(
             r#"
             UPDATE dictation_jobs
             SET final_text = ?,
                 cleanup_status = ?,
                 rewrite_error_code = ?,
+                compose_status = ?,
+                compose_error_code = ?,
                 transcription_ms = ?,
                 rewrite_ms = ?,
                 total_ms = ?
@@ -156,6 +203,8 @@ impl HistoryRepository for SqliteHistoryRepository {
         .bind(&job.final_text)
         .bind(job.cleanup.status().as_str())
         .bind(rewrite_error_code)
+        .bind(compose_status)
+        .bind(compose_error_code)
         .bind(timing_to_i64(job.timings.transcription_ms)?)
         .bind(timing_to_i64(job.timings.rewrite_ms)?)
         .bind(timing_to_i64(job.timings.total_ms)?)
@@ -185,27 +234,42 @@ impl HistoryRepository for SqliteHistoryRepository {
     }
 
     async fn list(&self, page: HistoryPage) -> Result<HistoryResult, HistoryError> {
-        let rows = sqlx::query(
+        let query = format!(
             r#"
-            SELECT id, created_at, mode, profile, language, raw_text, final_text,
-                   cleanup_status, rewrite_error_code, delivery_status,
-                   transcription_ms, rewrite_ms, total_ms, client_name, client_platform
+            SELECT {JOB_COLUMNS},
+                   (SELECT COUNT(*) FROM dictation_jobs versions
+                    WHERE versions.revision_group_id = dictation_jobs.revision_group_id)
+                       AS version_count
             FROM dictation_jobs
+            WHERE version = (
+                SELECT MAX(version) FROM dictation_jobs versions
+                WHERE versions.revision_group_id = dictation_jobs.revision_group_id
+            )
             ORDER BY created_at DESC
             LIMIT ? OFFSET ?
-            "#,
-        )
-        .bind(page.limit as i64)
-        .bind(page.offset as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dictation_jobs")
-            .fetch_one(&self.pool)
+            "#
+        );
+        let rows = sqlx::query(&query)
+            .bind(page.limit as i64)
+            .bind(page.offset as i64)
+            .fetch_all(&self.pool)
             .await?;
+        let total: i64 =
+            sqlx::query_scalar("SELECT COUNT(DISTINCT revision_group_id) FROM dictation_jobs")
+                .fetch_one(&self.pool)
+                .await?;
         let items = rows
             .into_iter()
-            .map(Self::row_to_job)
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|row| {
+                let version_count: i64 = row
+                    .try_get("version_count")
+                    .map_err(|_| HistoryError::Failed)?;
+                Ok(HistoryListItem {
+                    job: Self::row_to_job(row)?,
+                    version_count: version_count.try_into().map_err(|_| HistoryError::Failed)?,
+                })
+            })
+            .collect::<Result<Vec<_>, HistoryError>>()?;
         Ok(HistoryResult {
             items,
             total: total as u64,
@@ -213,19 +277,39 @@ impl HistoryRepository for SqliteHistoryRepository {
     }
 
     async fn get(&self, id: Uuid) -> Result<Option<DictationJob>, HistoryError> {
-        let row = sqlx::query(
+        let query = format!(
             r#"
-            SELECT id, created_at, mode, profile, language, raw_text, final_text,
-                   cleanup_status, rewrite_error_code, delivery_status,
-                   transcription_ms, rewrite_ms, total_ms, client_name, client_platform
+            SELECT {JOB_COLUMNS}
             FROM dictation_jobs
             WHERE id = ?
-            "#,
-        )
-        .bind(id.to_string())
-        .fetch_optional(&self.pool)
-        .await?;
+            "#
+        );
+        let row = sqlx::query(&query)
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
         row.map(Self::row_to_job).transpose()
+    }
+
+    async fn list_versions(
+        &self,
+        revision_group_id: Uuid,
+    ) -> Result<Vec<DictationJob>, HistoryError> {
+        let query = format!(
+            r#"
+            SELECT {JOB_COLUMNS}
+            FROM dictation_jobs
+            WHERE revision_group_id = ?
+            ORDER BY version ASC
+            "#
+        );
+        let rows = sqlx::query(&query)
+            .bind(revision_group_id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(Self::row_to_job)
+            .collect::<Result<Vec<_>, _>>()
     }
 
     async fn delete(&self, id: Uuid) -> Result<bool, HistoryError> {

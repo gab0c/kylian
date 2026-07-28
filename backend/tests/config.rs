@@ -1,6 +1,8 @@
 use std::{env, ffi::OsString, fs};
 
-use local_dictation_backend::config::{expand_path, validate_language, AppConfig};
+use local_dictation_backend::config::{
+    expand_path, validate_language, validate_ollama_model, AppConfig,
+};
 use serial_test::serial;
 
 struct EnvVarGuard {
@@ -155,6 +157,15 @@ fn validates_language_contract() {
     assert!(validate_language("auto").is_ok());
     assert!(validate_language("EN").is_err());
     assert!(validate_language("english").is_err());
+}
+
+#[test]
+fn validates_ollama_model_names() {
+    assert!(validate_ollama_model("llama3.2:3b"));
+    assert!(validate_ollama_model("qwen2.5-coder:7b-instruct"));
+    assert!(!validate_ollama_model(""));
+    assert!(validate_ollama_model(" model "));
+    assert!(!validate_ollama_model("model name"));
 }
 
 #[test]

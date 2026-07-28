@@ -298,6 +298,11 @@ impl AppConfig {
                 "only rewrite.provider = \"ollama\" is supported".to_string(),
             ));
         }
+        if !validate_ollama_model(&self.rewrite.model) {
+            return Err(ConfigError::InvalidValue(
+                "rewrite.model must be a non-empty Ollama model reference".to_string(),
+            ));
+        }
         if Profile::parse(&self.transcription.default_language).is_ok() {
             return Err(ConfigError::InvalidValue(
                 "transcription.default_language must be a language code, not a profile".to_string(),
@@ -402,4 +407,13 @@ fn validate_loopback_url(value: &str) -> Result<(), ConfigError> {
     Err(ConfigError::InvalidValue(
         "rewrite.base_url must point to localhost or a loopback IP".to_string(),
     ))
+}
+
+pub fn validate_ollama_model(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && value
+            .chars()
+            .all(|character| !character.is_whitespace() && !character.is_control())
 }

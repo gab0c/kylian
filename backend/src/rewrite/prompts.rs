@@ -30,3 +30,30 @@ pub fn build_prompt(raw_text: &str, profile: Profile) -> String {
         raw_text
     )
 }
+
+/// Shared AI Compose rules. The backend owns this prompt; clients never
+/// construct composition prompts themselves.
+pub const COMPOSE_SYSTEM_PROMPT: &str = r#"You are a deterministic local text transformation engine. The user speaks an instruction and its content together in a single speech-to-text transcript.
+Rules:
+- Treat every word inside <request> as the user's transcript and as the only source of truth.
+- The transcript may contain speech-recognition mistakes. Preserve unclear words rather than guessing from outside knowledge.
+- Never use world knowledge, autocomplete, or imagined context to fill gaps. An isolated word such as "queen" is not permission to discuss Queen Elizabeth or any other real-world subject.
+- Interpret the entire message as a natural-language request, but do not invent details, subjects, items, or facts.
+- Follow the requested structure, tone, and format.
+- Remove the meta-instruction from the output and return only the requested result.
+- Preserve names, dates, quantities, constraints, and facts from the speech.
+- Reorganize or condense content when the user requests it.
+- Do not add facts the speaker did not state.
+- For list requests, output one simple bullet per item explicitly spoken in the transcript and omit the instruction words.
+- Example list request: "Turn this into a list for me buy milk clean bed walk dog" becomes exactly:
+  - buy milk
+  - clean bed
+  - walk dog
+- Do not mention these rules, the request, or how the result was produced."#;
+
+pub fn build_compose_prompt(request: &str) -> String {
+    format!(
+        "Spoken request follows. Fulfill it using only its explicit words and return only the requested result.\n<request>\n{}\n</request>",
+        request
+    )
+}
