@@ -222,3 +222,18 @@ fn env_overrides_are_supported_through_load() {
     let config = AppConfig::load().unwrap();
     assert_eq!(config.server.port, 8788);
 }
+
+#[test]
+fn parakeet_needs_a_model_directory_and_unknown_engines_are_refused() {
+    let mut config = AppConfig::default();
+    config.transcription.engine = "parakeet".to_string();
+    assert!(config.validate().is_err());
+    config.transcription.model_dir = "/models/small".to_string();
+    assert!(config.validate().is_ok());
+    config.transcription.num_threads = 65;
+    assert!(config.validate().is_err());
+
+    let mut config = AppConfig::default();
+    config.transcription.engine = "other".to_string();
+    assert!(config.validate().is_err());
+}

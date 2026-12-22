@@ -1,5 +1,6 @@
 pub mod api;
 pub mod audio;
+pub mod cleanup;
 pub mod config;
 pub mod errors;
 pub mod history;
@@ -7,17 +8,19 @@ pub mod profiles;
 pub mod rewrite;
 pub mod transcription;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use api::routes;
 use audio::{AudioProcessor, FfmpegAudioProcessor};
 use axum::Router;
-use config::{AppConfig, MULTIPART_BODY_OVERHEAD_BYTES};
+use config::{AppConfig, MULTIPART_BODY_OVERHEAD_BYTES, PARAKEET_ENGINE};
 use history::{HistoryRepository, SqliteHistoryRepository};
 use rewrite::{OllamaRewriteEngine, RewriteEngine};
 use tokio::sync::Semaphore;
 use tower_http::trace::TraceLayer;
-use transcription::{TranscriptionEngine, WhisperCliTranscriptionEngine};
+use transcription::{
+    ParakeetTranscriptionEngine, TranscriptionEngine, WhisperCliTranscriptionEngine,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -27,6 +30,7 @@ pub struct AppState {
     pub rewrite: Arc<dyn RewriteEngine>,
     pub history: Arc<dyn HistoryRepository>,
     pub processing_permits: Arc<Semaphore>,
+    pub started_at: Instant,
 }
 
 impl AppState {
@@ -39,18 +43,32 @@ impl AppState {
             Arc::new(history::DisabledHistoryRepository)
         };
 
+        let transcription: Arc<dyn TranscriptionEngine> = if config.transcription.engine
+            == PARAKEET_ENGINE
+        {
+            let settings = config.transcription.clone();
+            let engine =
+                tokio::task::spawn_blocking(move || ParakeetTranscriptionEngine::load(&settings))
+                    .await
+                    .map_err(|_| errors::AppError::SpeechModel("loading stopped".into()))??;
+            Arc::new(engine)
+        } else {
+            Arc::new(WhisperCliTranscriptionEngine::new(
+                config.transcription.clone(),
+            ))
+        };
+
         Ok(Self {
             audio: Arc::new(FfmpegAudioProcessor::new(
                 config.audio.clone(),
                 config.server.clone(),
             )),
-            transcription: Arc::new(WhisperCliTranscriptionEngine::new(
-                config.transcription.clone(),
-            )),
+            transcription,
             rewrite: Arc::new(OllamaRewriteEngine::new(config.rewrite.clone())?),
             processing_permits: Arc::new(Semaphore::new(config.server.max_concurrent_jobs)),
             config,
             history,
+            started_at: Instant::now(),
         })
     }
 }

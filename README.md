@@ -3,7 +3,8 @@
 Kylian is a fast, private, local-first dictation product. The repository contains:
 
 - a platform-neutral Rust backend in `backend/`;
-- a native macOS client in `frontend/macos/`.
+- a native macOS client in `frontend/macos/`;
+- an iOS app and keyboard in `frontend/ios/`, forked from [LocalWhisper](https://github.com/barronlroth/localwhisper).
 
 The backend normalizes audio with FFmpeg, transcribes locally with `whisper.cpp`, applies deterministic Standard Dictation profile behavior, optionally runs AI features through local Ollama, and stores structured history in SQLite. Audio is never saved. The macOS client owns recording, the global shortcut, the floating status pill, text insertion, clipboard fallback, permissions, preferences, and menu-bar behavior.
 
@@ -30,11 +31,62 @@ Explicitly deferred:
 
 - AI Edit Selection.
 - Profile-specific shortcuts, custom profiles, and vocabulary.
-- Streaming or partial transcription and native whisper bindings.
+- Partial transcripts while speaking, and native whisper bindings.
 - Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
-- Windows, Linux, mobile, and browser clients.
+- Windows, Linux, Android, and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
 - Audio persistence.
+
+## Run a transcription node
+
+A node is any computer that transcribes for your phone. It runs on the CPU, needs no GPU, and stores no audio or text.
+
+| Model | Languages | Download | Memory | For |
+| --- | --- | --- | --- | --- |
+| `small` | English | 100 MB | under 1 GB | Old laptops and home servers |
+| `standard` | 25 European | 470 MB | 1–2 GB | Faster machines |
+
+On Linux with Docker:
+
+```bash
+MODEL=small docker compose -f docker-compose.node.yml up -d --build
+```
+
+Building needs far more memory than running. On a small server, add
+`BUILD_JOBS=2`, or build the `kylian-node:small` image on another computer, copy
+it over with `docker save` and `docker load`, and start it with `--no-build`.
+`MEMORY_LIMIT` caps the running node (default `2g`; `1g` is enough for `small`).
+
+Without Docker, on Linux or macOS with Rust installed:
+
+```bash
+export LOCAL_DICTATION_MODEL_DIR="$(scripts/download-speech-model.sh small)"
+export LOCAL_DICTATION_TRANSCRIPTION_ENGINE=parakeet
+export LOCAL_DICTATION_REWRITE_ENABLED=false LOCAL_DICTATION_HISTORY_ENABLED=false
+cargo run --release --manifest-path backend/Cargo.toml
+```
+
+Then publish it to your tailnet, and only your tailnet:
+
+```bash
+tailscale serve --bg 8787
+```
+
+Anyone your tailnet lets reach that machine can use the node. Enter the `https://` address it prints as the node address in the iOS app. The LocalWhisper app works with it too.
+
+`LOCAL_DICTATION_THREADS` sets how many CPU threads to use. By default it is up to four.
+
+## Install the iOS app
+
+You need Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and an iPhone with Developer Mode on.
+
+```bash
+cp frontend/ios/Config/Local.xcconfig.example frontend/ios/Config/Local.xcconfig
+# Set your Apple team ID, a bundle ID prefix, and your node address in that file.
+frontend/ios/deploy_iphone.sh
+```
+
+Open Kylian once and allow the microphone. Then add the keyboard in Settings → General → Keyboard → Keyboards and turn on Allow Full Access.
 
 ## Prerequisites
 
@@ -334,6 +386,14 @@ curl \
 ```
 
 `edited_text` must be non-empty and within the normal text-field limit. AI Compose regeneration never accepts `profile`. A failed regeneration remains as a linked version with its raw text and typed failure outcome, so it can be retried later.
+
+### `POST /v1/transcribe` and `GET /v1/stream`
+
+For clients that keep their own history. Neither stores anything.
+
+`POST /v1/transcribe` takes a multipart `file` (16 kHz mono 16-bit WAV) with optional `mode` (`formal`, `casual`, `very_casual`, `raw`), `context`, `smart_spacing`, and a JSON `dictionary`.
+
+`GET /v1/stream` is a WebSocket. Send `{"type":"start"}` with the same options, then binary 16 kHz 16-bit PCM while recording, then `{"type":"stop"}`. The reply is a `final` event with `text`, `raw_text`, `duration_seconds`, `inference_ms`, `total_ms`, `model`, and `mode`, or an `error` event with a stable `code`. Silence gives empty `text`.
 
 ### `PUT /v1/history/:id/delivery`
 

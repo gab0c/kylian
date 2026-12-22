@@ -11,7 +11,12 @@ ffmpeg_binary_path = "ffmpeg"
 processing_timeout_seconds = 90
 
 [transcription]
+# "whisper_cpp" runs whisper-cli for each request. "parakeet" keeps a model from
+# scripts/download-speech-model.sh loaded, on Linux, macOS, or Windows.
 engine = "whisper_cpp"
+# Used by "parakeet". num_threads = 0 picks a value for this machine.
+# model_dir = "~/.local/share/local-dictation/models/parakeet-small"
+# num_threads = 0
 binary_path = "whisper-cli"
 model_path = "/path/to/ggml-base.en.bin"
 default_language = "en"

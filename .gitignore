@@ -10,3 +10,6 @@
 *.tmp
 *.wav
 .idea/
+/frontend/ios/Config/Local.xcconfig
+/frontend/ios/*.xcodeproj/
+/frontend/ios/build/

@@ -1338,6 +1338,7 @@ fn test_state(
         rewrite,
         history,
         processing_permits: Arc::new(Semaphore::new(1)),
+        started_at: std::time::Instant::now(),
     }
 }
 

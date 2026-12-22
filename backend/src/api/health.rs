@@ -1,11 +1,18 @@
 use axum::{extract::State, Json};
 use serde::Serialize;
 
-use crate::AppState;
+use crate::{audio::pcm::SAMPLE_RATE, config::PARAKEET_ENGINE, AppState};
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
     pub status: &'static str,
+    /// Whether this node can transcribe right now, regardless of optional parts.
+    pub ready: bool,
+    pub model: String,
+    pub sample_rate: u32,
+    pub device: &'static str,
+    pub auth_required: bool,
+    pub uptime_seconds: f64,
     pub components: HealthComponents,
 }
 
@@ -43,6 +50,15 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         ComponentState::Unavailable,
         ComponentState::Unavailable,
     ));
+    // Parakeet runs in this process and is loaded before the server accepts
+    // requests, so there is no binary or model file to look for.
+    let in_process = state.config.transcription.engine == PARAKEET_ENGINE;
+    let (whisper, model) = if in_process {
+        (ComponentState::Disabled, ComponentState::Ready)
+    } else {
+        (whisper, model)
+    };
+    let ready = in_process || (whisper == ComponentState::Ready && model == ComponentState::Ready);
     let ollama = if state.config.rewrite.enabled {
         check_ollama(&state.config.rewrite.base_url).await
     } else {
@@ -72,7 +88,16 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     } else {
         "degraded"
     };
-    Json(HealthResponse { status, components })
+    Json(HealthResponse {
+        status,
+        ready,
+        model: state.transcription.model_name(),
+        sample_rate: SAMPLE_RATE,
+        device: std::env::consts::OS,
+        auth_required: false,
+        uptime_seconds: state.started_at.elapsed().as_secs_f64(),
+        components,
+    })
 }
 
 fn component_for_available_binary(binary: &str) -> ComponentState {

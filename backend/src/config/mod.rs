@@ -9,6 +9,9 @@ pub const MULTIPART_BODY_OVERHEAD_BYTES: u64 = 16 * 1024;
 pub const MAX_CONFIGURED_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_CONFIGURED_AUDIO_DURATION_SECONDS: u64 = 60 * 60;
 pub const MAX_CONFIGURED_CONCURRENT_JOBS: usize = 32;
+pub const MAX_CONFIGURED_THREADS: usize = 64;
+pub const WHISPER_CPP_ENGINE: &str = "whisper_cpp";
+pub const PARAKEET_ENGINE: &str = "parakeet";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -41,7 +44,13 @@ pub struct AudioConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TranscriptionConfig {
+    /// `whisper_cpp` runs whisper-cli per request. `parakeet` keeps a model
+    /// loaded in this process and needs no other binaries.
     pub engine: String,
+    /// Directory holding a Parakeet model. Only used by `parakeet`.
+    pub model_dir: String,
+    /// Inference threads for `parakeet`. Zero picks a value for this machine.
+    pub num_threads: usize,
     pub binary_path: String,
     pub model_path: String,
     pub default_language: String,
@@ -96,7 +105,9 @@ impl Default for AudioConfig {
 impl Default for TranscriptionConfig {
     fn default() -> Self {
         Self {
-            engine: "whisper_cpp".to_string(),
+            engine: WHISPER_CPP_ENGINE.to_string(),
+            model_dir: String::new(),
+            num_threads: 0,
             binary_path: "whisper-cli".to_string(),
             model_path: String::new(),
             default_language: "en".to_string(),
@@ -185,6 +196,18 @@ impl AppConfig {
             "LOCAL_DICTATION_FFMPEG_BINARY",
             &mut self.audio.ffmpeg_binary_path,
         );
+        set_env_string(
+            "LOCAL_DICTATION_TRANSCRIPTION_ENGINE",
+            &mut self.transcription.engine,
+        );
+        set_env_string(
+            "LOCAL_DICTATION_MODEL_DIR",
+            &mut self.transcription.model_dir,
+        );
+        set_env_parse(
+            "LOCAL_DICTATION_THREADS",
+            &mut self.transcription.num_threads,
+        )?;
         set_env_string(
             "LOCAL_DICTATION_WHISPER_BINARY",
             &mut self.transcription.binary_path,
@@ -288,10 +311,26 @@ impl AppConfig {
                 "timeouts must be nonzero".to_string(),
             ));
         }
-        if self.transcription.engine != "whisper_cpp" {
-            return Err(ConfigError::InvalidValue(
-                "only transcription.engine = \"whisper_cpp\" is supported".to_string(),
-            ));
+        match self.transcription.engine.as_str() {
+            WHISPER_CPP_ENGINE => {}
+            PARAKEET_ENGINE => {
+                if self.transcription.model_dir.trim().is_empty() {
+                    return Err(ConfigError::InvalidValue(
+                        "transcription.model_dir is required for the parakeet engine".to_string(),
+                    ));
+                }
+                self.transcription.model_dir = expand_path(&self.transcription.model_dir);
+            }
+            _ => {
+                return Err(ConfigError::InvalidValue(
+                    "transcription.engine must be \"whisper_cpp\" or \"parakeet\"".to_string(),
+                ));
+            }
+        }
+        if self.transcription.num_threads > MAX_CONFIGURED_THREADS {
+            return Err(ConfigError::InvalidValue(format!(
+                "transcription.num_threads must not exceed {MAX_CONFIGURED_THREADS}"
+            )));
         }
         if self.rewrite.provider != "ollama" {
             return Err(ConfigError::InvalidValue(

@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1
+
+# A transcription node: one binary and one speech model, on the CPU.
+
+FROM rust:1.96-bookworm AS build
+WORKDIR /app
+COPY backend/Cargo.toml backend/Cargo.lock ./
+COPY backend/src ./src
+COPY backend/migrations ./migrations
+# Fewer jobs need less memory. "default" uses every core.
+ARG CARGO_BUILD_JOBS=default
+RUN cargo build --release
+
+FROM debian:bookworm-slim AS model
+ARG MODEL=small
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends bzip2 ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/*
+COPY scripts/download-speech-model.sh /usr/local/bin/download-speech-model
+RUN download-speech-model "${MODEL}" "/models/parakeet-${MODEL}" \
+  && ln -s "/models/parakeet-${MODEL}" /models/current
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates ffmpeg libstdc++6 \
+  && rm -rf /var/lib/apt/lists/* \
+  && useradd --system --no-create-home kylian
+COPY --from=build /app/target/release/local-dictation-backend /usr/local/bin/local-dictation-backend
+COPY --from=model /models /models
+
+ENV LOCAL_DICTATION_HOST=0.0.0.0 \
+    LOCAL_DICTATION_PORT=8787 \
+    LOCAL_DICTATION_TRANSCRIPTION_ENGINE=parakeet \
+    LOCAL_DICTATION_MODEL_DIR=/models/current \
+    LOCAL_DICTATION_REWRITE_ENABLED=false \
+    LOCAL_DICTATION_HISTORY_ENABLED=false
+
+USER kylian
+EXPOSE 8787
+ENTRYPOINT ["/usr/local/bin/local-dictation-backend"]

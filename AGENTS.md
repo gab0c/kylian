@@ -8,6 +8,7 @@ Kylian currently consists of:
 
 - A platform-neutral Rust backend in `backend/`.
 - A native macOS client in `frontend/macos/`.
+- An iOS app and keyboard in `frontend/ios/`, forked from LocalWhisper.
 
 The backend accepts audio, transcribes it locally, optionally cleans or transforms the transcript with a local LLM, stores local history, and returns structured results. The macOS client owns recording, global shortcuts, native overlays, text insertion, permissions, and other platform-specific behavior.
 
@@ -31,7 +32,9 @@ The backend MVP already exists. It includes:
 - `GET /health`.
 - `POST /v1/dictate`.
 - FFmpeg audio normalization.
-- whisper.cpp CLI transcription.
+- whisper.cpp CLI transcription, or in-process Parakeet through sherpa-onnx.
+- `POST /v1/transcribe` and `GET /v1/stream` for clients that own their history. These store nothing.
+- A Linux container for running a node (`Dockerfile.node`).
 - Optional Ollama rewriting.
 - Built-in profiles.
 - SQLite history and history endpoints.
@@ -103,6 +106,13 @@ The backend must remain platform-neutral. Do not add macOS shortcut, Accessibili
 - Platform permissions.
 - Client preferences.
 - Launching or monitoring the backend when a future milestone requires it.
+
+### Nodes and clients
+
+- A node is any computer running the backend. It must work on Linux, macOS, and Windows, so nothing it needs may be Apple-only.
+- Clients choose between nodes, and own dictation history and the personal dictionary. Nodes stay interchangeable.
+- Reach nodes through Tailscale Serve, with the backend still bound to loopback. There are no accounts.
+- iOS records inside the keyboard with a hidden web view. Never replace that with a switch to the app, except as a fallback.
 
 ### Shared contract
 
@@ -327,12 +337,12 @@ Unless the active milestone or user explicitly brings them into scope, do not im
 - Custom profiles.
 - Vocabulary management.
 - History regeneration and version chains.
-- Streaming transcription.
+- Partial transcripts while speaking.
 - Native whisper bindings.
 - Production backend bundling.
 - Model download UI.
 - Full onboarding.
-- Other platform clients.
+- Clients other than macOS and iOS.
 - Cloud sync.
 - User accounts.
 - Billing.

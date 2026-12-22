@@ -40,6 +40,8 @@ pub enum AppError {
     History(#[from] HistoryError),
     #[error(transparent)]
     Rewrite(#[from] RewriteError),
+    #[error("could not load the speech model: {0}")]
+    SpeechModel(String),
 }
 
 #[derive(Debug, Error)]

@@ -6,14 +6,16 @@ publish = false
 
 [dependencies]
 async-trait = "0.1"
-axum = { version = "0.7", features = ["multipart"] }
+axum = { version = "0.7", features = ["multipart", "ws"] }
 bytes = "1"
 chrono = { version = "0.4", features = ["serde", "clock"] }
 dirs = "5"
 hound = "3"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sherpa-onnx = "=1.13.8"
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite", "chrono", "uuid"] }
 tempfile = "3"
 thiserror = "1"
@@ -27,6 +29,13 @@ uuid = { version = "1", features = ["serde", "v4"] }
 which = "6"
 
 [dev-dependencies]
+futures-util = "0.3"
 http-body-util = "0.1"
 serial_test = "3"
+tokio-tungstenite = "0.24"
 tower = { version = "0.5", features = ["util"] }
+
+# macOS 27 refuses to load proc macros that were stripped, which release
+# builds do by default.
+[profile.release.build-override]
+strip = false

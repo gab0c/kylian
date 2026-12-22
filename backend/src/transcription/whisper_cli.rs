@@ -95,6 +95,13 @@ impl TranscriptionEngine for WhisperCliTranscriptionEngine {
 
         Ok(TranscriptionResult { raw_text })
     }
+
+    fn model_name(&self) -> String {
+        Path::new(&self.config.model_path).file_stem().map_or_else(
+            || "whisper".to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
 }
 
 fn normalize_transcript(output: String) -> Result<String, TranscriptionError> {

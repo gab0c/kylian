@@ -1,0 +1,19 @@
+# A Kylian transcription node. Only this machine can reach the port; publish it
+# to your tailnet with: tailscale serve --bg 8787
+name: kylian-node
+services:
+  node:
+    image: kylian-node:${MODEL:-small}
+    build:
+      context: .
+      dockerfile: Dockerfile.node
+      args:
+        MODEL: ${MODEL:-small}
+        CARGO_BUILD_JOBS: ${BUILD_JOBS:-default}
+    ports:
+      - "127.0.0.1:${PORT:-8787}:8787"
+    # Stay off swap, and be the first to go if the machine runs out of memory.
+    mem_limit: ${MEMORY_LIMIT:-2g}
+    memswap_limit: ${MEMORY_LIMIT:-2g}
+    oom_score_adj: 800
+    restart: unless-stopped
