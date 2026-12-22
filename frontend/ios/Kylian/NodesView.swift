@@ -1,0 +1,179 @@
+import SwiftUI
+
+/// The state of every node, for the screens that show it.
+@MainActor
+@Observable
+final class NodeMonitor {
+    static let shared = NodeMonitor()
+
+    private(set) var statuses: [UUID: NodeStatus] = [:]
+    private(set) var isChecking = false
+
+    func refresh() async {
+        guard !isChecking else { return }
+        isChecking = true
+        defer { isChecking = false }
+        statuses = await NodeDirectory.shared.refresh(SharedStore.shared.usableNodes)
+    }
+
+    /// The node a dictation started now would use.
+    var active: TranscriptionNode? {
+        SharedStore.shared.usableNodes.first { statuses[$0.id]?.isReady == true }
+    }
+}
+
+struct NodeRow: View {
+    let node: TranscriptionNode
+    private var monitor = NodeMonitor.shared
+
+    init(node: TranscriptionNode) {
+        self.node = node
+    }
+
+    private var status: NodeStatus? { node.isEnabled ? monitor.statuses[node.id] : nil }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(color)
+                .frame(width: 10, height: 10)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(node.displayName)
+                    .font(.headline)
+                    .foregroundStyle(node.isEnabled ? .primary : .secondary)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            Spacer()
+
+            if monitor.active?.id == node.id {
+                Text("In use")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.green.opacity(0.14), in: Capsule())
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var color: Color {
+        switch status {
+        case .ready: return .green
+        case .loading: return .orange
+        case .unreachable: return Color("AccentColor")
+        case nil: return Color.secondary.opacity(0.4)
+        }
+    }
+
+    private var detail: String {
+        guard node.isEnabled else { return "Turned off" }
+        guard node.baseURL != nil else { return "Needs an address" }
+        switch status {
+        case .ready(let health):
+            let model = health.model.split(separator: "/").last.map(String.init) ?? health.model
+            return "\(model) · \(Int(health.pingMs.rounded())) ms"
+        case .loading: return "Loading its model…"
+        case .unreachable: return "Not answering"
+        case nil: return "Checking…"
+        }
+    }
+}
+
+struct NodeEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var node: TranscriptionNode
+    @State private var result: NodeStatus?
+    @State private var isTesting = false
+
+    private let isNew: Bool
+    private var store = SharedStore.shared
+
+    init(node: TranscriptionNode?) {
+        _node = State(initialValue: node ?? TranscriptionNode())
+        isNew = node == nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://homelab.your-tailnet.ts.net", text: $node.address)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityLabel("Address")
+                    TextField("Name (optional)", text: $node.name)
+                } header: {
+                    Text("Computer")
+                } footer: {
+                    Text("The address that “tailscale serve status” shows on that computer.")
+                }
+
+                Section {
+                    Toggle("Use this node", isOn: $node.isEnabled)
+                    SecureField("Token (optional)", text: $node.token)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section {
+                    Button(isTesting ? "Testing…" : "Test connection") {
+                        Task { await test() }
+                    }
+                    .disabled(isTesting || node.baseURL == nil)
+                } footer: {
+                    switch result {
+                    case .ready(let health): Text("Connected. Running \(health.model).")
+                    case .loading: Text("Connected, but still loading its model.")
+                    case .unreachable(let reason): Text(reason)
+                    case nil: EmptyView()
+                    }
+                }
+
+                if !isNew {
+                    Button("Remove node", role: .destructive) {
+                        store.nodes.removeAll { $0.id == node.id }
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle(isNew ? "Add Node" : node.displayName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .disabled(node.baseURL == nil)
+                }
+            }
+            .onChange(of: node) { result = nil }
+        }
+    }
+
+    private func test() async {
+        isTesting = true
+        result = await ParakeetClient.shared.status(of: node)
+        isTesting = false
+    }
+
+    private func save() {
+        node.address = node.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let index = store.nodes.firstIndex(where: { $0.id == node.id }) {
+            store.nodes[index] = node
+        } else {
+            store.nodes.append(node)
+        }
+        dismiss()
+        Task { await NodeMonitor.shared.refresh() }
+    }
+}

@@ -2,55 +2,33 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable private var store = SharedStore.shared
-    @State private var pingResult: String?
-    @State private var pingSucceeded = false
-    @State private var isTesting = false
+    @State private var editedNode: TranscriptionNode?
+    @State private var isAddingNode = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Node address")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        TextField("https://your-node.ts.net", text: $store.serverURL)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.callout.monospaced())
+                    ForEach(store.nodes) { node in
+                        Button { editedNode = node } label: {
+                            NodeRow(node: node)
+                        }
+                        .foregroundStyle(.primary)
                     }
+                    .onMove { store.nodes.move(fromOffsets: $0, toOffset: $1) }
+                    .onDelete { store.nodes.remove(atOffsets: $0) }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Bearer Token (optional)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        SecureField("Leave empty if using Tailnet-only auth", text: $store.apiToken)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-
-                    Button {
-                        Task { await testConnection() }
-                    } label: {
-                        HStack {
-                            Text("Test connection")
-                            Spacer()
-                            if isTesting {
-                                ProgressView()
-                            } else if let pingResult {
-                                Text(pingResult)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(pingSucceeded ? .green : .red)
-                                    .lineLimit(1)
-                            }
+                    Button("Add node") { isAddingNode = true }
+                } header: {
+                    HStack {
+                        Text("Transcription Nodes")
+                        Spacer()
+                        if store.nodes.count > 1 {
+                            EditButton().font(.subheadline)
                         }
                     }
-                    .disabled(isTesting)
-                } header: {
-                    Text("Transcription Node")
                 } footer: {
-                    Text("Any computer on your tailnet running a Kylian node. Works on Wi-Fi or cellular while Tailscale is connected.")
+                    Text("Kylian uses the first node that answers, and moves down the list if it stops. Works anywhere while Tailscale is connected.")
                 }
 
                 Section("Transcription Style") {
@@ -97,28 +75,12 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Button("Reset Node Address") {
-                        store.serverURL = AppGroup.defaultServerURL
-                    }
                 }
             }
             .navigationTitle("Settings")
-        }
-    }
-
-    private func testConnection() async {
-        isTesting = true
-        defer { isTesting = false }
-        do {
-            let res = try await ParakeetClient.shared.checkHealth(
-                serverURL: store.serverURL,
-                apiToken: store.apiToken
-            )
-            pingSucceeded = res.ready
-            pingResult = res.ready ? "OK · \(Int(round(res.pingMs)))ms" : "Loading model…"
-        } catch {
-            pingSucceeded = false
-            pingResult = "Failed"
+            .task { await NodeMonitor.shared.refresh() }
+            .sheet(item: $editedNode) { NodeEditor(node: $0) }
+            .sheet(isPresented: $isAddingNode) { NodeEditor(node: nil) }
         }
     }
 }

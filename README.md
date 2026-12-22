@@ -72,7 +72,9 @@ Then publish it to your tailnet, and only your tailnet:
 tailscale serve --bg 8787
 ```
 
-Anyone your tailnet lets reach that machine can use the node. Enter the `https://` address it prints as the node address in the iOS app. The LocalWhisper app works with it too.
+Anyone your tailnet lets reach that machine can use the node. Add the `https://` address it prints under Settings → Transcription Nodes in the iOS app. The LocalWhisper app works with it too.
+
+You can add several nodes. The app uses the first one in your list that answers, such as a MacBook when it is open and a home server otherwise. If a node stops mid-dictation, the next one takes over with all the audio, so nothing needs repeating.
 
 `LOCAL_DICTATION_THREADS` sets how many CPU threads to use. By default it is up to four.
 
@@ -82,7 +84,7 @@ You need Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and an iPhone
 
 ```bash
 cp frontend/ios/Config/Local.xcconfig.example frontend/ios/Config/Local.xcconfig
-# Set your Apple team ID, a bundle ID prefix, and your node address in that file.
+# Set your Apple team ID, a bundle ID prefix, and your first node's address in that file.
 frontend/ios/deploy_iphone.sh
 ```
 

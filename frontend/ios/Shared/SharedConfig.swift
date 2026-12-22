@@ -10,12 +10,13 @@ public enum AppGroup {
         return "group.com.example.Kylian"
     }()
 
-    public static let defaultServerURL: String = {
+    /// The node set in Local.xcconfig, or nil when it was left at the example.
+    public static let defaultServerURL: String? = {
         if let value = Bundle.main.object(forInfoDictionaryKey: "KYDefaultServerURL") as? String,
-           !value.isEmpty, !value.contains("$(") {
+           !value.isEmpty, !value.contains("$("), !value.contains("your-node") {
             return value
         }
-        return "https://your-node.ts.net"
+        return nil
     }()
 
     public static let keyboardBundleIdentifier: String = {
@@ -131,6 +132,7 @@ public struct DictationRecord: Codable, Identifiable, Equatable, Sendable {
     public var inferenceMs: Double
     public var mode: TranscriptionMode
     public var source: String
+    public var nodeName: String?
 
     public init(
         id: UUID = UUID(),
@@ -140,7 +142,8 @@ public struct DictationRecord: Codable, Identifiable, Equatable, Sendable {
         durationSeconds: Double,
         inferenceMs: Double,
         mode: TranscriptionMode,
-        source: String
+        source: String,
+        nodeName: String? = nil
     ) {
         self.id = id
         self.text = text
@@ -150,6 +153,7 @@ public struct DictationRecord: Codable, Identifiable, Equatable, Sendable {
         self.inferenceMs = inferenceMs
         self.mode = mode
         self.source = source
+        self.nodeName = nodeName
     }
 }
 
@@ -159,8 +163,10 @@ public final class SharedStore {
     public static let shared = SharedStore()
 
     private enum Keys {
-        static let serverURL = "pf.serverURL"
-        static let apiToken = "pf.apiToken"
+        static let nodes = "pf.nodes"
+        /// The single address older versions stored. Only read, to move it into `nodes`.
+        static let legacyServerURL = "pf.serverURL"
+        static let legacyAPIToken = "pf.apiToken"
         static let mode = "pf.mode"
         static let useStreamingWebSocket = "pf.useStreamingWebSocket"
         static let smartSpacing = "pf.smartSpacing"
@@ -178,12 +184,14 @@ public final class SharedStore {
     private let defaults: UserDefaults
     public let isAppGroupActive: Bool
 
-    public var serverURL: String {
-        didSet { defaults.set(serverURL, forKey: Keys.serverURL) }
+    /// Every node the user added, most preferred first.
+    public var nodes: [TranscriptionNode] {
+        didSet { saveCodable(nodes, forKey: Keys.nodes) }
     }
 
-    public var apiToken: String {
-        didSet { defaults.set(apiToken, forKey: Keys.apiToken) }
+    /// The nodes a dictation may use, most preferred first.
+    public var usableNodes: [TranscriptionNode] {
+        nodes.filter { $0.isEnabled && $0.baseURL != nil }
     }
 
     public var mode: TranscriptionMode {
@@ -231,8 +239,7 @@ public final class SharedStore {
             self.isAppGroupActive = false
         }
 
-        self.serverURL = defaults.string(forKey: Keys.serverURL) ?? AppGroup.defaultServerURL
-        self.apiToken = defaults.string(forKey: Keys.apiToken) ?? ""
+        self.nodes = Self.loadNodes(from: defaults)
         self.mode = TranscriptionMode.fromLegacyRawValue(defaults.string(forKey: Keys.mode) ?? "")
         self.useStreamingWebSocket = defaults.object(forKey: Keys.useStreamingWebSocket) as? Bool ?? true
         self.smartSpacing = defaults.object(forKey: Keys.smartSpacing) as? Bool ?? true
@@ -267,8 +274,7 @@ public final class SharedStore {
 
     public func reload() {
         defaults.synchronize()
-        serverURL = defaults.string(forKey: Keys.serverURL) ?? AppGroup.defaultServerURL
-        apiToken = defaults.string(forKey: Keys.apiToken) ?? ""
+        nodes = Self.loadNodes(from: defaults)
         mode = TranscriptionMode.fromLegacyRawValue(defaults.string(forKey: Keys.mode) ?? "")
         useStreamingWebSocket = defaults.object(forKey: Keys.useStreamingWebSocket) as? Bool ?? true
         smartSpacing = defaults.object(forKey: Keys.smartSpacing) as? Bool ?? true
@@ -327,6 +333,25 @@ public final class SharedStore {
         }
         return text
     }
+
+    static func loadNodes(
+        from defaults: UserDefaults,
+        defaultAddress: String? = AppGroup.defaultServerURL
+    ) -> [TranscriptionNode] {
+        if let saved: [TranscriptionNode] = loadCodable(from: defaults, forKey: Keys.nodes) {
+            return saved
+        }
+        guard let address = defaults.string(forKey: Keys.legacyServerURL) ?? defaultAddress else { return [] }
+        let node = TranscriptionNode(
+            id: firstNodeID,
+            address: address,
+            token: defaults.string(forKey: Keys.legacyAPIToken) ?? ""
+        )
+        return node.baseURL == nil ? [] : [node]
+    }
+
+    /// Fixed, so the app and keyboard agree on the first node before either has saved it.
+    private static let firstNodeID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
 
     private func saveCodable<T: Encodable>(_ value: T, forKey key: String) {
         if let data = try? JSONEncoder().encode(value) {

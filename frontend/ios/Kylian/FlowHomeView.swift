@@ -14,9 +14,7 @@ struct FlowHomeView: View {
 
     @State private var micGranted = false
     @State private var keyboardInstalled = false
-    @State private var health: HealthResponse?
-    @State private var healthError: String?
-    @State private var isCheckingHealth = false
+    private var monitor = NodeMonitor.shared
 
     @State private var playgroundText = ""
     @State private var testEngine: TestEngine = .webView
@@ -28,7 +26,7 @@ struct FlowHomeView: View {
 
     @State private var nativeRecorder = NativeAudioRecorder()
     @State private var webViewRecorder = WebViewAudioRecorder()
-    @State private var streamSession: ParakeetStreamSession?
+    @State private var streamSession: DictationSession?
     @FocusState private var isEditorFocused: Bool
 
     private var coral: Color { Color("AccentColor") }
@@ -36,7 +34,7 @@ struct FlowHomeView: View {
     var body: some View {
         NavigationStack {
             List {
-                serverStatusSection
+                nodesSection
                 if !allSetupComplete {
                     setupChecklistSection
                 }
@@ -47,9 +45,9 @@ struct FlowHomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await pingServer() }
+                        Task { await monitor.refresh() }
                     } label: {
-                        if isCheckingHealth {
+                        if monitor.isChecking {
                             ProgressView()
                         } else {
                             Image(systemName: "arrow.clockwise")
@@ -73,7 +71,7 @@ struct FlowHomeView: View {
             .task {
                 configureRecorders()
                 refreshLocalChecks()
-                await pingServer()
+                await monitor.refresh()
                 if router.shouldPromptMicPermission {
                     router.shouldPromptMicPermission = false
                     await requestMicrophone()
@@ -87,46 +85,23 @@ struct FlowHomeView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 refreshLocalChecks()
-                Task { await pingServer() }
+                Task { await monitor.refresh() }
             }
         }
     }
 
     private var allSetupComplete: Bool {
-        micGranted && keyboardInstalled && (health?.ready == true)
+        micGranted && keyboardInstalled && monitor.active != nil
     }
 
     // MARK: - Sections
 
-    private var serverStatusSection: some View {
-        Section {
-            HStack(spacing: 12) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 10, height: 10)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(statusTitle)
-                        .font(.headline)
-                    Text(statusSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                Spacer()
-
-                if let health {
-                    Text("\(Int(round(health.pingMs)))ms")
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.green.opacity(0.14), in: Capsule())
-                }
+    @ViewBuilder
+    private var nodesSection: some View {
+        if !store.usableNodes.isEmpty {
+            Section("Nodes") {
+                ForEach(store.usableNodes) { NodeRow(node: $0) }
             }
-            .padding(.vertical, 4)
         }
     }
 
@@ -156,15 +131,19 @@ struct FlowHomeView: View {
 
             setupRow(
                 title: "Transcription Node",
-                subtitle: health?.ready == true
-                    ? "Ready on Tailscale"
-                    : (healthError ?? "Make sure Tailscale is on and your node is running"),
-                done: health?.ready == true,
-                buttonTitle: "Ping"
+                subtitle: nodeSetupSubtitle,
+                done: monitor.active != nil,
+                buttonTitle: "Settings"
             ) {
-                Task { await pingServer() }
+                router.selectedTab = .settings
             }
         }
+    }
+
+    private var nodeSetupSubtitle: String {
+        if let active = monitor.active { return "Using \(active.displayName)" }
+        if store.usableNodes.isEmpty { return "Add a computer that runs Kylian" }
+        return "Make sure Tailscale is on and a node is running"
     }
 
     private func setupRow(
@@ -297,29 +276,6 @@ struct FlowHomeView: View {
 
     // MARK: - Helpers
 
-    private var statusColor: Color {
-        if health?.ready == true { return .green }
-        if healthError != nil { return coral }
-        return .orange
-    }
-
-    private var statusTitle: String {
-        if let health, health.ready {
-            return "Node Connected"
-        }
-        if isCheckingHealth { return "Checking node…" }
-        return "Node Unreachable"
-    }
-
-    private var statusSubtitle: String {
-        if let health {
-            let shortModel = health.model.components(separatedBy: "/").last ?? health.model
-            let host = URL(string: store.serverURL)?.host ?? store.serverURL
-            return "\(shortModel) · \(host)"
-        }
-        return healthError ?? store.serverURL
-    }
-
     private func refreshLocalChecks() {
         micGranted = AVAudioApplication.shared.recordPermission == .granted
         let modes = UITextInputMode.activeInputModes
@@ -334,22 +290,6 @@ struct FlowHomeView: View {
         micGranted = granted
         if !granted, let url = URL(string: UIApplication.openSettingsURLString) {
             await UIApplication.shared.open(url)
-        }
-    }
-
-    private func pingServer() async {
-        isCheckingHealth = true
-        defer { isCheckingHealth = false }
-        do {
-            let res = try await ParakeetClient.shared.checkHealth(
-                serverURL: store.serverURL,
-                apiToken: store.apiToken
-            )
-            health = res
-            healthError = nil
-        } catch {
-            health = nil
-            healthError = error.localizedDescription
         }
     }
 
@@ -383,14 +323,15 @@ struct FlowHomeView: View {
         waveformLevels = Array(repeating: 0.08, count: 24)
         let context = playgroundText.isEmpty ? nil : String(playgroundText.suffix(80))
 
-        let session = ParakeetStreamSession(
-            serverURL: store.serverURL,
-            apiToken: store.apiToken,
-            mode: store.mode,
-            dictionary: store.dictionary,
-            context: context,
-            smartSpacing: store.smartSpacing,
-            enableWebSocket: store.useStreamingWebSocket
+        let session = DictationSession(
+            nodes: store.usableNodes,
+            options: DictationOptions(
+                mode: store.mode,
+                dictionary: store.dictionary,
+                context: context,
+                smartSpacing: store.smartSpacing
+            ),
+            useStreaming: store.useStreamingWebSocket
         )
         self.streamSession = session
         Task { await session.open() }
@@ -441,10 +382,11 @@ struct FlowHomeView: View {
                         durationSeconds: max(duration, response.durationSeconds),
                         inferenceMs: response.inferenceMs,
                         mode: store.mode,
-                        source: testEngine == .webView ? "App (WebView)" : "App (Native)"
+                        source: testEngine == .webView ? "App (WebView)" : "App (Native)",
+                        nodeName: response.nodeName
                     )
                     store.appendHistory(record)
-                    statusBanner = "Transcribed \(String(format: "%.1fs", response.durationSeconds)) audio in \(Int(round(response.inferenceMs)))ms"
+                    statusBanner = "Transcribed \(String(format: "%.1fs", response.durationSeconds)) audio in \(Int(round(response.inferenceMs)))ms on \(response.nodeName ?? "a node")"
                     HapticFeedback.inserted()
                 } else {
                     statusBanner = "No speech detected"

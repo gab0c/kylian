@@ -51,7 +51,7 @@ struct ContentView: View {
 private struct FallbackDictationSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var recorder = NativeAudioRecorder()
-    @State private var streamSession: ParakeetStreamSession?
+    @State private var streamSession: DictationSession?
     @State private var isRecording = false
     @State private var isTranscribing = false
     @State private var levels: [CGFloat] = Array(repeating: 0.08, count: 24)
@@ -152,14 +152,15 @@ private struct FallbackDictationSheet: View {
         resultText = ""
 
         let store = SharedStore.shared
-        let session = ParakeetStreamSession(
-            serverURL: store.serverURL,
-            apiToken: store.apiToken,
-            mode: store.mode,
-            dictionary: store.dictionary,
-            context: nil,
-            smartSpacing: false,
-            enableWebSocket: store.useStreamingWebSocket
+        let session = DictationSession(
+            nodes: store.usableNodes,
+            options: DictationOptions(
+                mode: store.mode,
+                dictionary: store.dictionary,
+                context: nil,
+                smartSpacing: false
+            ),
+            useStreaming: store.useStreamingWebSocket
         )
         self.streamSession = session
 
@@ -205,7 +206,8 @@ private struct FallbackDictationSheet: View {
                         durationSeconds: max(duration, response.durationSeconds),
                         inferenceMs: response.inferenceMs,
                         mode: SharedStore.shared.mode,
-                        source: "App Handoff"
+                        source: "App Handoff",
+                        nodeName: response.nodeName
                     )
                 )
                 resultText = text

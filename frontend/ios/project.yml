@@ -65,6 +65,18 @@ targets:
         APPLICATION_EXTENSION_API_ONLY: YES
         PROVISIONING_PROFILE_SPECIFIER: $(KB_PROVISIONING_PROFILE)
 
+  KylianTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Kylian
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).Tests
+
 schemes:
   Kylian:
     build:
@@ -73,6 +85,9 @@ schemes:
         KylianKeyboard: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets: [KylianTests]
     profile:
       config: Release
     analyze:

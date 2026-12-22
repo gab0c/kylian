@@ -111,6 +111,7 @@ The backend must remain platform-neutral. Do not add macOS shortcut, Accessibili
 
 - A node is any computer running the backend. It must work on Linux, macOS, and Windows, so nothing it needs may be Apple-only.
 - Clients choose between nodes, and own dictation history and the personal dictionary. Nodes stay interchangeable.
+- The order of the node list is its priority. The client keeps all of a dictation's audio in memory until it has a transcript, so any node can take over.
 - Reach nodes through Tailscale Serve, with the backend still bound to loopback. There are no accounts.
 - iOS records inside the keyboard with a hidden web view. Never replace that with a switch to the app, except as a fallback.
 
@@ -290,6 +291,15 @@ macOS:
 ```bash
 swift build --package-path frontend/macos
 swift test --package-path frontend/macos
+```
+
+iOS (needs XcodeGen and an iPhone simulator; use any installed model):
+
+```bash
+cd frontend/ios
+xcodegen generate
+xcodebuild test -project Kylian.xcodeproj -scheme Kylian \
+  -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
 If a Swift test target does not yet exist and the milestone changes macOS behavior, add one.

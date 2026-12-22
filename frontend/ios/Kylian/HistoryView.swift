@@ -90,6 +90,10 @@ struct HistoryView: View {
                     .monospacedDigit()
                 Text("·")
                 Text(record.mode.title)
+                if let nodeName = record.nodeName {
+                    Text("·")
+                    Text(nodeName).lineLimit(1)
+                }
 
                 Spacer()
 

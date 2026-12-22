@@ -24,7 +24,7 @@ final class KeyboardViewModel {
 
     enum ServerStatus: Equatable {
         case unknown
-        case connected(pingMs: Int)
+        case connected
         case unreachable
     }
 
@@ -53,7 +53,7 @@ final class KeyboardViewModel {
     var showNeedsInputSwitchKey: Bool = false
 
     private let recorder = WebViewAudioRecorder()
-    private var streamSession: ParakeetStreamSession?
+    private var streamSession: DictationSession?
     private var elapsedTimer: Timer?
     private var insertedResetTask: Task<Void, Never>?
     private var healthTask: Task<Void, Never>?
@@ -169,15 +169,16 @@ final class KeyboardViewModel {
         HapticFeedback.keyTap()
 
         let context = onContextBeforeCursor?().map { String($0.suffix(80)) }
-        let dictionary = SharedStore.shared.dictionary
-        let session = ParakeetStreamSession(
-            serverURL: SharedStore.shared.serverURL,
-            apiToken: SharedStore.shared.apiToken,
-            mode: mode,
-            dictionary: dictionary,
-            context: context,
-            smartSpacing: SharedStore.shared.smartSpacing,
-            enableWebSocket: SharedStore.shared.useStreamingWebSocket
+        let store = SharedStore.shared
+        let session = DictationSession(
+            nodes: store.usableNodes,
+            options: DictationOptions(
+                mode: mode,
+                dictionary: store.dictionary,
+                context: context,
+                smartSpacing: store.smartSpacing
+            ),
+            useStreaming: store.useStreamingWebSocket
         )
         self.streamSession = session
 
@@ -198,7 +199,7 @@ final class KeyboardViewModel {
         let activeSession = streamSession
         streamSession = nil
 
-        guard pcmData.count >= 640 else {
+        guard pcmData.count >= 640, let activeSession else {
             Task { await activeSession?.cancel() }
             phase = .error(message: "Too short — try speaking a little longer.", recovery: .retry)
             scheduleIdleReset(after: 2.2)
@@ -207,29 +208,10 @@ final class KeyboardViewModel {
 
         phase = .transcribing
         let currentMode = mode
-        let storeSnapshotURL = SharedStore.shared.serverURL
-        let storeSnapshotToken = SharedStore.shared.apiToken
-        let storeSnapshotDict = SharedStore.shared.dictionary
-        let storeSnapshotSpacing = SharedStore.shared.smartSpacing
-        let context = onContextBeforeCursor?().map { String($0.suffix(80)) }
 
         Task {
             do {
-                let response: TranscriptionResponse
-                if let activeSession {
-                    response = try await activeSession.finish()
-                } else {
-                    let wav = AudioWAVEncoder.encodePCM16ToWAV(pcmData: pcmData)
-                    response = try await ParakeetClient.shared.transcribeWAV(
-                        wavData: wav,
-                        serverURL: storeSnapshotURL,
-                        apiToken: storeSnapshotToken,
-                        mode: currentMode,
-                        dictionary: storeSnapshotDict,
-                        context: context,
-                        smartSpacing: storeSnapshotSpacing
-                    )
-                }
+                let response = try await activeSession.finish()
 
                 guard self.activeRecordingToken == currentToken else { return }
 
@@ -247,7 +229,7 @@ final class KeyboardViewModel {
 
                 let latency = Int(round(response.inferenceMs))
                 self.lastLatencyMs = latency
-                self.serverStatus = .connected(pingMs: max(1, Int(round(response.totalMs - response.inferenceMs))))
+                self.serverStatus = .connected
 
                 let record = DictationRecord(
                     text: trimmed,
@@ -255,15 +237,17 @@ final class KeyboardViewModel {
                     durationSeconds: max(duration, response.durationSeconds),
                     inferenceMs: response.inferenceMs,
                     mode: currentMode,
-                    source: "Keyboard"
+                    source: "Keyboard",
+                    nodeName: response.nodeName
                 )
                 SharedStore.shared.appendHistory(record)
                 self.insertTranscriptText(finalInsertion, latencyMs: latency)
             } catch let err as ParakeetError {
                 guard self.activeRecordingToken == currentToken else { return }
                 HapticFeedback.error()
-                if case .serverUnreachable = err {
-                    self.serverStatus = .unreachable
+                switch err {
+                case .serverUnreachable, .noNodeAnswered: self.serverStatus = .unreachable
+                default: break
                 }
                 self.phase = .error(
                     message: err.localizedDescription,
@@ -533,17 +517,12 @@ final class KeyboardViewModel {
         }
         lastHealthCheckAt = Date()
         healthTask?.cancel()
-        let url = SharedStore.shared.serverURL
-        let token = SharedStore.shared.apiToken
+        let nodes = SharedStore.shared.usableNodes
+        // Checking now also means a dictation started in the next moments needs no check.
         healthTask = Task {
-            do {
-                let res = try await ParakeetClient.shared.checkHealth(serverURL: url, apiToken: token)
-                guard !Task.isCancelled else { return }
-                self.serverStatus = res.ready ? .connected(pingMs: Int(round(res.pingMs))) : .unknown
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.serverStatus = .unreachable
-            }
+            let best = await NodeDirectory.shared.best(of: nodes, ignoringRecentChecks: true)
+            guard !Task.isCancelled else { return }
+            self.serverStatus = best == nil ? .unreachable : .connected
         }
     }
 }
