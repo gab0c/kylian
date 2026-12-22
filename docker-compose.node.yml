@@ -13,7 +13,7 @@ services:
     ports:
       - "127.0.0.1:${PORT:-8787}:8787"
     # Stay off swap, and be the first to go if the machine runs out of memory.
-    mem_limit: ${MEMORY_LIMIT:-2g}
-    memswap_limit: ${MEMORY_LIMIT:-2g}
+    mem_limit: ${MEMORY_LIMIT:-1g}
+    memswap_limit: ${MEMORY_LIMIT:-1g}
     oom_score_adj: 800
     restart: unless-stopped

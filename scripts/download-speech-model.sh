@@ -11,10 +11,11 @@ Download a Parakeet speech model for the cross-platform engine.
 Usage:
   scripts/download-speech-model.sh small|standard [DESTINATION]
 
-  small      English only. About 100 MB to download and 400 MB of memory.
+  small      English only. About 100 MB to download. Uses 35 MB of
+             memory when idle and up to 200 MB while transcribing.
              For old or low-power machines.
-  standard   25 European languages. About 470 MB to download and 1.3 GB of
-             memory.
+  standard   25 European languages. About 470 MB to download. Uses 70 MB of
+             memory when idle and up to 260 MB while transcribing.
 
 Prints the model directory to use as LOCAL_DICTATION_MODEL_DIR.
 USAGE
@@ -40,7 +41,21 @@ case "${1:-}" in
 esac
 
 DESTINATION="${2:-"$RUNTIME_DIR/models/parakeet-$1"}"
+# Lets the engine read the weights from disk instead of holding them in memory.
+# Without Python the model works the same, but uses more memory.
+split_weights() {
+  if command -v python3 >/dev/null 2>&1; then
+    local model
+    for model in "$1"/*.onnx; do
+      python3 "$(dirname "${BASH_SOURCE[0]}")/split-model-weights.py" "$model"
+    done
+  else
+    echo "Python 3 was not found, so this model will use more memory." >&2
+  fi
+}
+
 if [[ -f "$DESTINATION/tokens.txt" ]]; then
+  split_weights "$DESTINATION"
   echo "$DESTINATION"
   exit 0
 fi
@@ -68,5 +83,6 @@ fi
 
 tar -xjf "$WORK/model.tar.bz2" -C "$WORK"
 rm -rf "${WORK:?}/${ARCHIVE:?}/test_wavs"
+split_weights "$WORK/$ARCHIVE"
 mv "$WORK/$ARCHIVE" "$DESTINATION"
 echo "$DESTINATION"

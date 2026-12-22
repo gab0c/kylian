@@ -14,10 +14,10 @@ RUN cargo build --release
 FROM debian:bookworm-slim AS model
 ARG MODEL=small
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends bzip2 ca-certificates curl \
+  && apt-get install -y --no-install-recommends bzip2 ca-certificates curl python3 \
   && rm -rf /var/lib/apt/lists/*
-COPY scripts/download-speech-model.sh /usr/local/bin/download-speech-model
-RUN download-speech-model "${MODEL}" "/models/parakeet-${MODEL}" \
+COPY scripts/download-speech-model.sh scripts/split-model-weights.py /scripts/
+RUN /scripts/download-speech-model.sh "${MODEL}" "/models/parakeet-${MODEL}" \
   && ln -s "/models/parakeet-${MODEL}" /models/current
 
 FROM debian:bookworm-slim
@@ -28,7 +28,11 @@ RUN apt-get update \
 COPY --from=build /app/target/release/local-dictation-backend /usr/local/bin/local-dictation-backend
 COPY --from=model /models /models
 
-ENV LOCAL_DICTATION_HOST=0.0.0.0 \
+# The allocator settings hand memory back after each recording.
+ENV MALLOC_ARENA_MAX=1 \
+    MALLOC_TRIM_THRESHOLD_=1048576 \
+    MALLOC_MMAP_THRESHOLD_=4194304 \
+    LOCAL_DICTATION_HOST=0.0.0.0 \
     LOCAL_DICTATION_PORT=8787 \
     LOCAL_DICTATION_TRANSCRIPTION_ENGINE=parakeet \
     LOCAL_DICTATION_MODEL_DIR=/models/current \

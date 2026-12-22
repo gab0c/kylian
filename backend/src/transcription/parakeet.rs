@@ -4,6 +4,7 @@
 //! same build works on Linux, macOS, and Windows.
 
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -27,8 +28,16 @@ use crate::{
 };
 
 /// Memory use grows with the piece length, which matters on small machines.
-const MAX_PIECE_SAMPLES: usize = 30 * SAMPLE_RATE as usize;
-const PAUSE_SEARCH_SAMPLES: usize = 10 * SAMPLE_RATE as usize;
+/// Below 20 seconds the model has too little context and makes more mistakes.
+const MAX_PIECE_SAMPLES: usize = 20 * SAMPLE_RATE as usize;
+const PAUSE_SEARCH_SAMPLES: usize = 8 * SAMPLE_RATE as usize;
+/// By default the runtime keeps the most memory it ever needed, and a second,
+/// rearranged copy of the weights. Without these, weights stored in their own
+/// file (see `scripts/split-model-weights.py`) are read from disk as needed.
+const RUNTIME_OPTIONS: &str = "EnableCpuMemArena=0
+EnableMemPattern=0
+SessionConfig.session.disable_prepacking=1
+";
 const MAX_AUTOMATIC_THREADS: usize = 4;
 
 pub struct ParakeetTranscriptionEngine {
@@ -50,6 +59,12 @@ impl ParakeetTranscriptionEngine {
         let mut settings = OfflineRecognizerConfig::default();
         settings.model_config.tokens = Some(required(dir, "tokens.txt")?);
         settings.model_config.num_threads = threads(config.num_threads);
+
+        // The library only takes these options from a file, which it reads once.
+        let options = runtime_options().map_err(|error| {
+            AppError::SpeechModel(format!("could not write a temporary file: {error}"))
+        })?;
+        settings.model_config.provider = Some(format!("cpu:{}", options.path().display()));
 
         // The files present say which kind of Parakeet model this is.
         if dir.join("model.int8.onnx").is_file() {
@@ -140,6 +155,12 @@ fn decode(recognizer: &OfflineRecognizer, samples: &[f32]) -> Result<String, Tra
         text.push_str(piece_text);
     }
     Ok(text)
+}
+
+fn runtime_options() -> std::io::Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::NamedTempFile::new()?;
+    file.write_all(RUNTIME_OPTIONS.as_bytes())?;
+    Ok(file)
 }
 
 fn required(dir: &Path, name: &str) -> Result<String, AppError> {

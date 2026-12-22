@@ -43,8 +43,8 @@ A node is any computer that transcribes for your phone. It runs on the CPU, need
 
 | Model | Languages | Download | Memory | For |
 | --- | --- | --- | --- | --- |
-| `small` | English | 100 MB | under 1 GB | Old laptops and home servers |
-| `standard` | 25 European | 470 MB | 1–2 GB | Faster machines |
+| `small` | English | 100 MB | 30 MB idle, up to 200 MB | Old laptops and home servers |
+| `standard` | 25 European | 470 MB | 70 MB idle, up to 300 MB | Faster machines |
 
 On Linux with Docker:
 
@@ -55,7 +55,8 @@ MODEL=small docker compose -f docker-compose.node.yml up -d --build
 Building needs far more memory than running. On a small server, add
 `BUILD_JOBS=2`, or build the `kylian-node:small` image on another computer, copy
 it over with `docker save` and `docker load`, and start it with `--no-build`.
-`MEMORY_LIMIT` caps the running node (default `2g`; `1g` is enough for `small`).
+`MEMORY_LIMIT` caps the running node (default `1g`; `384m` is enough for `small`).
+The weights stay on disk, and the system uses spare memory to read them faster.
 
 Without Docker, on Linux or macOS with Rust installed:
 
