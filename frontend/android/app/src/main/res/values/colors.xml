@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="panel_background">@android:color/system_surface_container_light</color>
+    <color name="panel_text">@android:color/system_on_surface_light</color>
+    <color name="panel_text_muted">@android:color/system_on_surface_variant_light</color>
+    <color name="panel_button_background">@android:color/system_surface_container_highest_light</color>
+    <color name="panel_accent">@android:color/system_primary_light</color>
+    <color name="panel_on_accent">@android:color/system_on_primary_light</color>
+    <color name="panel_selected">@android:color/system_secondary_container_light</color>
+    <color name="panel_on_selected">@android:color/system_on_secondary_container_light</color>
+    <color name="launcher_background">#12312B</color>
+    <color name="launcher_foreground">#B9F2D8</color>
+</resources>

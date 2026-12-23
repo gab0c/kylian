@@ -1,0 +1,102 @@
+package com.kylian.dictation.ui
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import com.kylian.dictation.KylianApp
+import com.kylian.dictation.R
+
+class MainActivity : ComponentActivity() {
+    /** An address from a kylian://connect link, waiting for the user to accept it. */
+    private var offeredServer by mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (savedInstanceState == null) readLink(intent)
+        val app = application as KylianApp
+        setContent {
+            KylianTheme {
+                KylianScreens(app, offeredServer, onOfferHandled = { offeredServer = null })
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        readLink(intent)
+    }
+
+    private fun readLink(intent: Intent) {
+        val link = intent.data ?: return
+        if (link.scheme != "kylian" || link.host != "connect") return
+        // Android replays the last link when it restarts the app, so ignore the server already in use.
+        val current = (application as KylianApp).preferences.settings.value.serverUrl
+        offeredServer = link.getQueryParameter("server")?.takeIf { it != current }
+    }
+}
+
+@Composable
+private fun KylianTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    MaterialTheme(
+        colorScheme = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context),
+        content = content,
+    )
+}
+
+@Composable
+private fun KylianScreens(app: KylianApp, offeredServer: String?, onOfferHandled: () -> Unit) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    icon = { Icon(painterResource(R.drawable.ic_mic), contentDescription = null) },
+                    label = { Text(stringResource(R.string.tab_dictation)) },
+                )
+                NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    icon = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
+                    label = { Text(stringResource(R.string.tab_history)) },
+                )
+            }
+        },
+    ) { padding ->
+        if (tab == 0) {
+            DictationScreen(app, Modifier.padding(padding))
+        } else {
+            HistoryScreen(app, Modifier.padding(padding))
+        }
+    }
+    if (offeredServer != null) {
+        ServerDialog(app, offeredServer, onDismiss = onOfferHandled)
+    }
+}

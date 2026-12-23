@@ -1,0 +1,131 @@
+package com.kylian.dictation.api
+
+import com.kylian.dictation.audio.PcmBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+
+/** Talks to a real socket, because streaming and cancellation only mean something on one. */
+class KylianApiTest {
+    private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
+    private val api = KylianApi("http://127.0.0.1:${server.localPort}/prefix")
+    private val standard = DictationRequest(DictationMode.STANDARD, "very_casual", "en")
+
+    @After
+    fun closeServer() = server.close()
+
+    @Test
+    fun uploadsSpeechWhileItIsStillBeingRecorded() = runBlocking {
+        val audio = PcmBuffer().apply { append(ByteArray(CHUNK) { 1 }, CHUNK) }
+        var request = standard
+        val result = async(Dispatchers.IO) { api.dictate(audio) { request } }
+        withTimeout(TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    val head = socket.getInputStream().readUntil("\r\n\r\n")
+                    assertTrue(head, head.startsWith("POST /prefix/v1/dictate HTTP/1.1"))
+                    // The first audio arrives although the recording has not ended.
+                    socket.getInputStream().readUntil("\u0001\u0001\u0001\u0001")
+                    assertFalse(audio.isClosed)
+
+                    // The user picks AI Compose while already speaking.
+                    request = standard.copy(mode = DictationMode.AI_COMPOSE)
+                    audio.append(ByteArray(CHUNK) { 2 }, CHUNK)
+                    audio.close()
+                    val rest = socket.getInputStream().readUntil("0\r\n\r\n")
+                    assertTrue(rest.contains("\u0002\u0002"))
+                    assertTrue(rest.contains("name=\"mode\"\r\n\r\nai_compose\r\n--"))
+                    assertTrue(rest.contains("name=\"language\"\r\n\r\nen\r\n--"))
+                    // The backend rejects AI Compose requests that name a profile.
+                    assertFalse(rest.contains("name=\"profile\""))
+                    socket.answer(200, DICTATION_JSON)
+                }
+            }
+            assertEquals("hello there", result.await().finalText)
+        }
+    }
+
+    @Test
+    fun cancellingClosesTheUploadAtOnce() = runBlocking {
+        val audio = PcmBuffer().apply { append(ByteArray(CHUNK), CHUNK) }
+        val upload = launch(Dispatchers.IO) { api.dictate(audio) { standard } }
+        withTimeout(TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    socket.getInputStream().readUntil("\r\n\r\n")
+                    upload.cancelAndJoin()
+                    // The stream ends without the closing boundary, so the backend discards it.
+                    assertFalse(socket.getInputStream().readBytes().decodeToString().endsWith("0\r\n\r\n"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun surfacesTheBackendsOwnErrorCode() {
+        val error = assertThrows(ApiException::class.java) {
+            respondTo(422, """{"error":{"code":"no_speech_detected","message":"No speech"}}""") { api.health() }
+        }
+        assertEquals("no_speech_detected", error.code)
+    }
+
+    @Test
+    fun treatsAnotherWebServerAsUnreachable() {
+        assertThrows(UnreachableException::class.java) { respondTo(200, "<html>Router login</html>") { api.health() } }
+        assertThrows(UnreachableException::class.java) { respondTo(200, "{}") { api.health() } }
+        assertThrows(UnreachableException::class.java) { respondTo(302, "") { api.health() } }
+    }
+
+    private fun respondTo(status: Int, body: String, call: suspend () -> Unit) = runBlocking {
+        val serving = launch(Dispatchers.IO) {
+            server.accept().use {
+                it.getInputStream().readUntil("\r\n\r\n")
+                it.answer(status, body)
+            }
+        }
+        try {
+            withTimeout(TIMEOUT_MS) { call() }
+        } finally {
+            serving.cancelAndJoin()
+        }
+    }
+
+    private fun Socket.answer(status: Int, body: String) = getOutputStream().run {
+        write(
+            "HTTP/1.1 $status Status\r\nLocation: /elsewhere\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                .toByteArray(),
+        )
+        flush()
+    }
+
+    private fun InputStream.readUntil(marker: String): String {
+        val seen = StringBuilder()
+        while (!seen.endsWith(marker)) {
+            val byte = read()
+            check(byte >= 0) { "Connection ended before the expected data. Got: $seen" }
+            seen.append(byte.toChar())
+        }
+        return seen.toString()
+    }
+
+    private companion object {
+        const val CHUNK = 6_400
+        const val TIMEOUT_MS = 10_000L
+        const val DICTATION_JSON =
+            """{"id":"1","final_text":"hello there","compose_status":null}"""
+    }
+}
