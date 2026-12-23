@@ -89,6 +89,19 @@ fn rejects_non_loopback_ollama_url() {
 }
 
 #[test]
+fn accepts_only_known_transcription_engines() {
+    let mut config = AppConfig::default();
+    config.transcription.engine = "parakeet".to_string();
+    assert!(config.validate().is_ok());
+    config.transcription.default_language = "ja".to_string();
+    assert!(config.validate().is_err());
+    config.transcription.engine = "whisper_cpp".to_string();
+    assert!(config.validate().is_ok());
+    config.transcription.engine = "cloud".to_string();
+    assert!(config.validate().is_err());
+}
+
+#[test]
 fn rejects_upload_limit_that_cannot_include_multipart_overhead() {
     let mut config = AppConfig::default();
     config.server.max_upload_bytes = u64::MAX;

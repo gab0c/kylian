@@ -11,6 +11,7 @@ ffmpeg_binary_path = "ffmpeg"
 processing_timeout_seconds = 90
 
 [transcription]
+# "whisper_cpp" runs whisper-cli. "parakeet" runs parakeet-cli from the same whisper.cpp build.
 engine = "whisper_cpp"
 binary_path = "whisper-cli"
 model_path = "/path/to/ggml-base.en.bin"

@@ -17,7 +17,9 @@ use history::{HistoryRepository, SqliteHistoryRepository};
 use rewrite::{OllamaRewriteEngine, RewriteEngine};
 use tokio::sync::Semaphore;
 use tower_http::trace::TraceLayer;
-use transcription::{TranscriptionEngine, WhisperCliTranscriptionEngine};
+use transcription::{
+    ParakeetCliTranscriptionEngine, TranscriptionEngine, WhisperCliTranscriptionEngine,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -39,14 +41,22 @@ impl AppState {
             Arc::new(history::DisabledHistoryRepository)
         };
 
+        let transcription: Arc<dyn TranscriptionEngine> = match config.transcription.engine.as_str()
+        {
+            "parakeet" => Arc::new(ParakeetCliTranscriptionEngine::new(
+                config.transcription.clone(),
+            )),
+            _ => Arc::new(WhisperCliTranscriptionEngine::new(
+                config.transcription.clone(),
+            )),
+        };
+
         Ok(Self {
             audio: Arc::new(FfmpegAudioProcessor::new(
                 config.audio.clone(),
                 config.server.clone(),
             )),
-            transcription: Arc::new(WhisperCliTranscriptionEngine::new(
-                config.transcription.clone(),
-            )),
+            transcription,
             rewrite: Arc::new(OllamaRewriteEngine::new(config.rewrite.clone())?),
             processing_permits: Arc::new(Semaphore::new(config.server.max_concurrent_jobs)),
             config,

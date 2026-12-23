@@ -3,7 +3,9 @@ use std::{env, fs, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{errors::ConfigError, profiles::Profile};
+use crate::{
+    errors::ConfigError, profiles::Profile, transcription::parakeet_cli::supports_language,
+};
 
 pub const MULTIPART_BODY_OVERHEAD_BYTES: u64 = 16 * 1024;
 pub const MAX_CONFIGURED_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
@@ -186,6 +188,10 @@ impl AppConfig {
             &mut self.audio.ffmpeg_binary_path,
         );
         set_env_string(
+            "LOCAL_DICTATION_TRANSCRIPTION_ENGINE",
+            &mut self.transcription.engine,
+        );
+        set_env_string(
             "LOCAL_DICTATION_WHISPER_BINARY",
             &mut self.transcription.binary_path,
         );
@@ -288,9 +294,9 @@ impl AppConfig {
                 "timeouts must be nonzero".to_string(),
             ));
         }
-        if self.transcription.engine != "whisper_cpp" {
+        if !["whisper_cpp", "parakeet"].contains(&self.transcription.engine.as_str()) {
             return Err(ConfigError::InvalidValue(
-                "only transcription.engine = \"whisper_cpp\" is supported".to_string(),
+                "transcription.engine must be \"whisper_cpp\" or \"parakeet\"".to_string(),
             ));
         }
         if self.rewrite.provider != "ollama" {
@@ -310,6 +316,14 @@ impl AppConfig {
         }
         validate_language(&self.transcription.default_language)
             .map_err(|_| ConfigError::InvalidValue("transcription.default_language must be auto or a lowercase 2-3 letter language code".to_string()))?;
+        if self.transcription.engine == "parakeet"
+            && !supports_language(&self.transcription.default_language)
+        {
+            return Err(ConfigError::InvalidValue(
+                "transcription.default_language is not supported by the parakeet engine"
+                    .to_string(),
+            ));
+        }
         validate_loopback_url(&self.rewrite.base_url)?;
         self.history.database_path = expand_path(&self.history.database_path);
         Ok(())
