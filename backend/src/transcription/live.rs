@@ -9,16 +9,14 @@
 //! stop an engine puts after whatever it heard last. Joining before the edge drops both. Without
 //! such a point, the pass is repeated with more context, which covers a short dictation as a whole.
 
-use std::{
-    future::Future,
-    ops::Range,
-    pin::Pin,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{future::Future, ops::Range, pin::Pin, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
+use tokio::{
+    sync::mpsc,
+    task::JoinHandle,
+    time::{timeout, Instant},
+};
 
 use crate::errors::TranscriptionError;
 
@@ -29,6 +27,12 @@ const SLICE: usize = SAMPLE_RATE / 50;
 const PAUSE_SLICES: usize = 8;
 /// Quiet audio kept around the speech. Single words are recognised best with little of it.
 const MARGIN_SLICES: usize = 7;
+/// A single word is often misheard. If the engine is less sure than this of a dictation of up to 1.2
+/// seconds, it listens again with hardly any quiet audio, and the text it is surer of counts. It only
+/// does so before the user is done, when there is nothing else to do: the gain is not worth a wait.
+const SURE: f32 = 0.8;
+const MAX_LONE_SLICES: usize = 60;
+const TIGHT_MARGIN_SLICES: usize = 1;
 /// Loudness is judged against the last 30 seconds.
 const LEVEL_HISTORY_SLICES: usize = 30 * 50;
 /// With less contrast than this, speech and background cannot be told apart.
@@ -51,6 +55,12 @@ const MAX_RETRIES: u32 = 2;
 /// Sound that gave no words is listened to again for this long, in case the engine missed some.
 const MAX_REPEAT_CS: usize = 2_000;
 
+/// The engine can skip an opening phrase. This much sound before the first word is listened to again.
+/// From a shorter one, the engine would make up words.
+const OPENING_SLICES: usize = 20;
+/// Sound counts only if it is at most this much quieter than the words.
+const OPENING_DB: f32 = 10.0;
+
 /// A client sends audio all the time while it records. After a gap like this it is gone, and must not
 /// keep the engine from the next dictation.
 const MAX_SILENT_CONNECTION: Duration = Duration::from_secs(10);
@@ -61,6 +71,8 @@ pub struct Token {
     pub text: String,
     pub start_cs: usize,
     pub end_cs: usize,
+    /// How probable the engine thinks it is, from 0 to 1.
+    pub probability: f32,
 }
 
 /// Turns 16 kHz mono samples into text.
@@ -157,12 +169,15 @@ async fn transcribe(
             {
                 if let Some(done) = running.take() {
                     pace = done.started.elapsed().as_secs_f64() / done.pass.work();
-                    dictation.accept(&done.pass, tokens?);
+                    dictation.accept(&done.pass, done.pass.usable(tokens)?);
                 }
             }
         }
         if running.is_none() {
-            running = dictation.next_pass().map(|pass| start(&dictation, pass));
+            // No second opinion starts once the user is done.
+            let wanted = |pass: &Pass| pass.purpose != Purpose::SecondOpinion || !audio.is_closed();
+            let next = dictation.next_pass().filter(wanted);
+            running = next.map(|pass| start(&dictation, pass));
         }
         // Another pass will follow only if the user goes on. Until then, leave the CPU to this one.
         let covered = running
@@ -174,11 +189,17 @@ async fn transcribe(
     }
 
     // Everything has arrived. Let a pass finish if it covers all speech, or if it is so far along
-    // that waiting for it is quicker than covering the same speech again.
+    // that waiting for it is quicker than covering the same speech again. No other pass covers a
+    // skipped opening. A second opinion is not worth a wait.
     if let Some(Running { pass, started, .. }) = &running {
         let remaining = pass.work() * pace - started.elapsed().as_secs_f64();
         let saved = (pass.heard - dictation.heard) as f64 / SAMPLE_RATE as f64 * pace;
-        if dictation.speech_after(pass.heard) && remaining > saved {
+        let unwanted = match pass.purpose {
+            Purpose::NewSpeech { .. } => dictation.speech_after(pass.heard) && remaining > saved,
+            Purpose::Opening => false,
+            Purpose::SecondOpinion => true,
+        };
+        if unwanted {
             running = None;
         }
     }
@@ -190,7 +211,8 @@ async fn transcribe(
                 None => break,
             },
         };
-        dictation.accept(&next.pass, next.decoding.await?);
+        let tokens = next.pass.usable(next.decoding.await)?;
+        dictation.accept(&next.pass, tokens);
     }
     let text = dictation.text();
     if text.is_empty() {
@@ -207,12 +229,34 @@ struct Pass {
     audio: Range<usize>,
     /// The sample up to which everything said is covered afterwards.
     heard: usize,
+    purpose: Purpose,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Purpose {
+    /// If this is all the user said and short enough for a single word, `tight` is a closer cut of it.
+    NewSpeech { tight: Option<Range<usize>> },
+    /// Covers the sound before the first word, where the engine seems to have skipped a phrase.
+    Opening,
+    /// Listens again to a single word.
+    SecondOpinion,
 }
 
 impl Pass {
     /// Seconds of audio, and about as much on top as every pass costs regardless of its length.
     fn work(&self) -> f64 {
         self.audio.len() as f64 / SAMPLE_RATE as f64 + 0.5
+    }
+
+    /// The result of the pass. One that only improves the text must not cost the user that text.
+    fn usable(
+        &self,
+        tokens: Result<Vec<Token>, TranscriptionError>,
+    ) -> Result<Vec<Token>, TranscriptionError> {
+        match self.purpose {
+            Purpose::NewSpeech { .. } => tokens,
+            Purpose::Opening | Purpose::SecondOpinion => Ok(tokens.unwrap_or_default()),
+        }
     }
 }
 
@@ -227,6 +271,8 @@ struct Dictation {
     tokens: Vec<Token>,
     /// The sample up to which `tokens` accounts for everything.
     heard: usize,
+    /// A pass that may improve the first words.
+    extra: Option<Pass>,
     /// How often the latest passes could not be joined. Each time quadruples the overlap.
     retries: u32,
 }
@@ -242,6 +288,13 @@ impl Dictation {
         }
         // Half a minute of silence has no contrast either, but the earlier speech told the level.
         self.threshold = self.current_threshold().or(self.threshold);
+        // If the user goes on, it was no single word.
+        let second_opinion = |extra: &Pass| extra.purpose == Purpose::SecondOpinion;
+        if self.extra.as_ref().is_some_and(second_opinion)
+            && self.unheard_speech(self.heard).is_some()
+        {
+            self.extra = None;
+        }
     }
 
     fn threshold(&self) -> Option<f32> {
@@ -301,6 +354,9 @@ impl Dictation {
 
     /// The pass to start now, if the user paused or has been talking for a while.
     fn next_pass(&self) -> Option<Pass> {
+        if self.extra.is_some() {
+            return self.extra.clone();
+        }
         let (first, last) = self.unheard_speech(self.heard)?;
         let paused = self.levels.len() - 1 - last >= PAUSE_SLICES;
         let overdue = self.levels.len() - first >= MAX_WAIT_SLICES;
@@ -309,6 +365,10 @@ impl Dictation {
 
     /// The pass needed once all audio has arrived, if the text does not cover everything yet.
     fn last_pass(&self) -> Option<Pass> {
+        let opening = |extra: &&Pass| extra.purpose == Purpose::Opening;
+        if let Some(extra) = self.extra.as_ref().filter(opening) {
+            return Some(extra.clone());
+        }
         if self.heard > 0 && !self.speech_after(self.heard) {
             return None;
         }
@@ -319,6 +379,7 @@ impl Dictation {
                 (self.samples.len() > self.heard).then_some(Pass {
                     audio: 0..self.samples.len(),
                     heard: self.samples.len(),
+                    purpose: Purpose::NewSpeech { tight: None },
                 })
             })
     }
@@ -327,10 +388,16 @@ impl Dictation {
     fn pass(&self, first: usize, last: usize) -> Pass {
         let end = ((last + 1 + MARGIN_SLICES) * SLICE).min(self.samples.len());
         let fresh = first.saturating_sub(MARGIN_SLICES) * SLICE;
+        let lone = self.heard == 0 && last - first < MAX_LONE_SLICES;
+        let tight = first.saturating_sub(TIGHT_MARGIN_SLICES) * SLICE
+            ..((last + 1 + TIGHT_MARGIN_SLICES) * SLICE).min(self.samples.len());
         Pass {
             audio: self.overlap_start(fresh)..end,
             // Not the end of the recording: the next word may have started, too short to notice yet.
             heard: (last + 1) * SLICE,
+            purpose: Purpose::NewSpeech {
+                tight: lone.then_some(tight),
+            },
         }
     }
 
@@ -371,6 +438,27 @@ impl Dictation {
             .map_or(beginning, |gap| self.quietest(gap).max(beginning))
     }
 
+    /// A pass over what came between a sample and the first word, if enough of it was as loud as speech.
+    fn skipped_opening(&self, from: usize) -> Option<Pass> {
+        // The time of a single word is too inexact to tell what came before it.
+        let [first, _, ..] = &words(&self.tokens)[..] else {
+            return None;
+        };
+        let first = to_sample(first.start_cs);
+        let from = from.max(self.beginning());
+        let before = self.levels.get(from / SLICE..first / SLICE)?;
+        let words = self.levels.get(first / SLICE..self.heard / SLICE)?;
+        let loudness = words.iter().sum::<f32>() / words.len() as f32;
+        let loud = before
+            .iter()
+            .filter(|&&level| level > loudness - OPENING_DB);
+        (loud.count() >= OPENING_SLICES).then_some(Pass {
+            audio: from..first,
+            heard: self.heard,
+            purpose: Purpose::Opening,
+        })
+    }
+
     /// Where a pass over the whole dictation starts. Skips a long silence before the first word.
     fn beginning(&self) -> usize {
         self.tokens.first().map_or(0, |first| {
@@ -395,6 +483,22 @@ impl Dictation {
             token.start_cs += offset;
             token.end_cs += offset;
         }
+        let extra = self.extra.take();
+        let tight = match &pass.purpose {
+            Purpose::NewSpeech { tight } => tight.clone(),
+            Purpose::Opening => {
+                let end = words_before(&tokens, &self.tokens);
+                self.tokens.splice(..0, tokens.drain(..end));
+                return;
+            }
+            Purpose::SecondOpinion => {
+                if extra.is_some() && certainty(&tokens) > certainty(&self.tokens) {
+                    self.tokens = tokens;
+                }
+                return;
+            }
+        };
+        let first_words = self.tokens.is_empty();
         let whole = pass.audio.start <= self.beginning();
         match self.splice(&tokens, offset, whole) {
             Some((keep, skip)) => {
@@ -408,6 +512,18 @@ impl Dictation {
         }
         self.retries = 0;
         self.heard = pass.heard;
+        if first_words && !self.tokens.is_empty() {
+            let doubtful = tight.filter(|_| {
+                certainty(&self.tokens) < SURE && self.unheard_speech(self.heard).is_none()
+            });
+            self.extra = self
+                .skipped_opening(pass.audio.start)
+                .or(doubtful.map(|audio| Pass {
+                    audio,
+                    heard: self.heard,
+                    purpose: Purpose::SecondOpinion,
+                }));
+        }
     }
 
     /// How many tokens of the earlier text to keep, and how many of the later one to skip. `None`
@@ -427,7 +543,11 @@ impl Dictation {
             return Some((all, 0));
         }
         let (keep, skip) = if whole {
-            (0, 0)
+            // The engine can also skip an opening phrase that an earlier pass heard. One or two words
+            // are more likely a noise or half a word that this pass got right.
+            let heard = words_before(&self.tokens, later);
+            let phrase = words(&self.tokens[..heard]).len() >= 3;
+            (if phrase { heard } else { 0 }, 0)
         } else {
             // A pass starts between two words, so it can also be joined there. That is safe after a
             // long silence, and otherwise better than listening to a long dictation all over again.
@@ -469,10 +589,27 @@ impl Token {
     }
 }
 
+/// How probable the engine finds a text, as the average of its tokens without punctuation. Zero if
+/// there are none. Not their product, which would favour a text that lacks a word.
+fn certainty(tokens: &[Token]) -> f32 {
+    let (product, count) = tokens
+        .iter()
+        .filter(|token| token.text.contains(char::is_alphanumeric))
+        .fold((1.0, 0), |(product, count), token| {
+            (product * token.probability, count + 1)
+        });
+    if count == 0 {
+        0.0
+    } else {
+        f32::powf(product, 1.0 / count as f32)
+    }
+}
+
 struct Word {
     /// Lowercase letters and digits only, since passes can differ in the rest.
     letters: String,
     start_cs: usize,
+    start: usize,
     /// The first token after the word, which can be punctuation.
     end: usize,
 }
@@ -484,6 +621,7 @@ fn words(tokens: &[Token]) -> Vec<Word> {
             words.push(Word {
                 letters: String::new(),
                 start_cs: token.start_cs,
+                start: index,
                 end: index,
             });
         }
@@ -496,6 +634,37 @@ fn words(tokens: &[Token]) -> Vec<Word> {
     }
     words.retain(|word| !word.letters.is_empty());
     words
+}
+
+/// How many tokens to keep before the first word of a later text.
+fn words_before(tokens: &[Token], later: &[Token]) -> usize {
+    /// The time of the same word can differ more here, since one of the texts ends or starts with it.
+    const SAME_WORD_CS: usize = 50;
+    /// A word this close is more likely the same one, misheard or cut off, than another short word.
+    const ANY_WORD_CS: usize = 36;
+    let earlier = words(tokens);
+    let letter = |token: &Token| token.text.chars().find(|c| c.is_alphanumeric());
+    let (Some(next), Some(initial)) = (
+        words(later).into_iter().next(),
+        later.iter().find_map(letter),
+    ) else {
+        return tokens.len();
+    };
+    let apart = |word: &&Word| word.start_cs.abs_diff(next.start_cs);
+    // The user may have repeated it, so only the closest one is the same.
+    let same = earlier
+        .iter()
+        .filter(|word| word.letters == next.letters && apart(word) <= SAME_WORD_CS)
+        .min_by_key(apart);
+    let limit = if same.is_some() { 1 } else { ANY_WORD_CS };
+    let reached = |word: &&Word| next.start_cs.saturating_sub(word.start_cs) < limit;
+    let first = same.into_iter().chain(earlier.iter().find(reached));
+    let keep = first.map(|word| word.start).min().unwrap_or(tokens.len());
+    // Within a sentence, leave out the full stop the engine puts after whatever it heard last.
+    let last = earlier.iter().rfind(|word| word.end <= keep);
+    let full_stop = |token: &Token| token.text.chars().all(|c| ".!?…".contains(c));
+    last.filter(|word| initial.is_lowercase() && tokens[word.end..keep].iter().all(full_stop))
+        .map_or(keep, |word| word.end)
 }
 
 /// Finds two neighbouring words that both texts have at the same time. Returns how many tokens of
@@ -550,11 +719,14 @@ fn level(slice: &[i16]) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     use async_trait::async_trait;
 
-    use super::{LiveTranscription, SpeechDecoder, Token, SAMPLE_RATE};
+    use super::{Dictation, LiveTranscription, Purpose, SpeechDecoder, Token, SAMPLE_RATE};
     use crate::errors::TranscriptionError;
 
     /// Stands in for the engine. Each word is a tone whose loudness says which word it is. Like a
@@ -597,12 +769,14 @@ mod tests {
                     text: format!(" w{}{accent}", loudness / 1_000),
                     start_cs: cs(start),
                     end_cs: cs(end),
+                    probability: 1.0,
                 });
                 if next.is_none_or(|next| next - end >= ms(600)) {
                     tokens.push(Token {
                         text: ".".to_string(),
                         start_cs: cs(end),
                         end_cs: cs(end),
+                        probability: 1.0,
                     });
                 }
             }
@@ -658,12 +832,263 @@ mod tests {
         assert_eq!(decoder.passes.lock().unwrap().len(), 1);
     }
 
+    /// Hears another word, and is surer of it, if there is little quiet audio before the speech.
+    struct Doubtful {
+        passes: Mutex<Vec<usize>>,
+        probability: f32,
+        time: Duration,
+        /// Cannot listen to a tight cut at all.
+        broken: bool,
+    }
+
+    impl Doubtful {
+        fn new(probability: f32) -> Self {
+            Self {
+                passes: Mutex::default(),
+                probability,
+                time: Duration::from_millis(70),
+                broken: false,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SpeechDecoder for Doubtful {
+        fn warm_up(&self) {}
+
+        async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
+            self.passes.lock().unwrap().push(samples.len());
+            if !self.time.is_zero() {
+                tokio::time::sleep(self.time).await;
+            }
+            let tight = samples.iter().position(|s| s.abs() >= 1_000) < Some(ms(90));
+            if tight && self.broken {
+                return Err(TranscriptionError::Failed);
+            }
+            let (text, probability) = if tight {
+                (" yes", 0.6)
+            } else {
+                (" yaks", self.probability)
+            };
+            Ok(vec![Token {
+                text: text.to_string(),
+                start_cs: 0,
+                end_cs: samples.len() * 100 / SAMPLE_RATE,
+                probability,
+            }])
+        }
+    }
+
+    /// Speaks at normal speed. Returns the text and the length of every pass.
+    async fn hesitate(decoder: Doubtful, audio: &[Vec<i16>]) -> (String, Vec<usize>) {
+        let decoder = Arc::new(decoder);
+        let live = LiveTranscription::start(decoder.clone(), |text| text);
+        for samples in audio.concat().chunks(ms(100)) {
+            live.push(samples.to_vec());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let text = live.finish().await.unwrap();
+        let passes = decoder.passes.lock().unwrap().clone();
+        (text, passes)
+    }
+
+    fn sound(milliseconds: usize, loudness: i16) -> Vec<i16> {
+        vec![loudness; ms(milliseconds)]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_doubtful_single_word_gets_a_second_opinion() {
+        for (length, probability, pause, expected, count) in [
+            (300, 0.5, 400, "yes", 2),
+            (300, 0.7, 400, "yaks", 2),
+            (300, 0.9, 400, "yaks", 1),
+            // Not a single word.
+            (1_300, 0.5, 400, "yaks", 1),
+            // The user is done before it is ready, and does not have to wait for it.
+            (300, 0.5, 200, "yaks", 2),
+        ] {
+            let audio = [quiet(400), sound(length, 9_000), quiet(pause)];
+            let (text, passes) = hesitate(Doubtful::new(probability), &audio).await;
+            assert_eq!((text.as_str(), passes.len()), (expected, count));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_opinion_that_fails_changes_nothing() {
+        let decoder = Doubtful {
+            broken: true,
+            ..Doubtful::new(0.5)
+        };
+        let audio = [quiet(400), sound(300, 9_000), quiet(400)];
+        let (text, passes) = hesitate(decoder, &audio).await;
+        assert_eq!((text.as_str(), passes.len()), ("yaks", 2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_loud_word_after_a_soft_sentence_is_not_a_single_word() {
+        // Next to the loud word, the sentence no longer counts as speech.
+        let audio = [
+            quiet(100),
+            sound(3_900, 1_000),
+            quiet(200),
+            sound(1_000, 9_000),
+            quiet(400),
+        ];
+        let (_, passes) = hesitate(Doubtful::new(0.5), &audio).await;
+        assert!(
+            passes.iter().all(|&length| length > ms(1_100)),
+            "{passes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_second_opinion_starts_after_the_user_is_done() {
+        // Whether the audio or a pass is looked at first is random.
+        for _ in 0..50 {
+            let decoder = Arc::new(Doubtful {
+                time: Duration::ZERO,
+                ..Doubtful::new(0.5)
+            });
+            let live = LiveTranscription::start(decoder.clone(), |text| text);
+            live.push([quiet(400), sound(300, 9_000), quiet(400)].concat());
+            assert_eq!(live.finish().await.unwrap(), "yaks");
+            assert_eq!(decoder.passes.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_short_word_before_the_first_word_is_kept() {
+        let text = |words: &[(&str, usize)]| -> Vec<Token> {
+            let word = |&(text, start_cs): &(&str, usize)| Token {
+                text: format!(" {text}"),
+                start_cs,
+                end_cs: start_cs + 8,
+                probability: 1.0,
+            };
+            words.iter().map(word).collect()
+        };
+        let later = text(&[("send", 88), ("it", 112)]);
+        let opening = [("I", 0), ("said", 16), ("do", 32), ("not", 48)];
+        assert_eq!(super::words_before(&text(&opening), &later), 4);
+        // The first word itself, at a different time, and a part of it.
+        for end in [("send", 40), ("s", 64)] {
+            let earlier = [&opening[..3], &[end]].concat();
+            assert_eq!(super::words_before(&text(&earlier), &later), 3);
+        }
+    }
+
+    #[test]
+    fn a_second_opinion_is_void_once_the_user_goes_on() {
+        let word = |text: &str, probability| {
+            vec![Token {
+                text: format!(" {text}"),
+                start_cs: 0,
+                end_cs: 30,
+                probability,
+            }]
+        };
+        let start = || {
+            let mut dictation = Dictation::default();
+            dictation.push(&[quiet(400), sound(300, 9_000), quiet(200)].concat());
+            let pass = dictation.next_pass().unwrap();
+            (dictation, pass)
+        };
+
+        // While it runs.
+        let (mut dictation, pass) = start();
+        dictation.accept(&pass, word("yaks", 0.5));
+        let second = dictation.next_pass().unwrap();
+        assert_eq!(second.purpose, Purpose::SecondOpinion);
+        dictation.push(&sound(200, 9_000));
+        dictation.accept(&second, word("yes", 0.9));
+        assert_eq!(dictation.text(), "yaks");
+
+        // Before it starts, also if the later speech no longer counts as speech after a while.
+        let (mut dictation, pass) = start();
+        dictation.push(&sound(300, 1_000));
+        dictation.accept(&pass, word("yaks", 0.5));
+        for _ in 0..60 {
+            let next = dictation.next_pass();
+            assert!(next.is_none_or(|next| next.purpose != Purpose::SecondOpinion));
+            dictation.push(&sound(100, 1_000));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_soft_sentence_before_a_loud_one_is_kept_if_everything_arrives_at_once() {
+        for _ in 0..50 {
+            let decoder = Arc::new(ToneDecoder::default());
+            let live = LiveTranscription::start(decoder.clone(), |text| text);
+            // With so little silence, the loud sentence raises the level that counts as speech.
+            live.push([quiet(800), sound(3_900, 1_000), quiet(200)].concat());
+            live.push(sound(5_300, 9_000));
+            assert_eq!(live.finish().await.unwrap(), "w1 w9.");
+        }
+    }
+
+    #[test]
+    fn a_word_repeated_before_the_first_word_is_kept() {
+        let text = |words: &[(&str, usize)]| -> Vec<Token> {
+            let word = |&(text, start_cs): &(&str, usize)| Token {
+                text: format!(" {text}"),
+                start_cs,
+                end_cs: start_cs + 8,
+                probability: 1.0,
+            };
+            words.iter().map(word).collect()
+        };
+        let earlier = [("it", 88), ("was", 112), ("very", 144), ("very", 168)];
+        let later = text(&[("very", 168), ("quiet", 216)]);
+        assert_eq!(super::words_before(&text(&earlier), &later), 3);
+        // Nothing that the later text covers is kept, even if the same word comes after it.
+        let earlier = [
+            ("I", 24),
+            ("told", 32),
+            ("you", 48),
+            ("go", 104),
+            ("to", 128),
+        ];
+        let later = text(&[("to", 88), ("go", 104), ("to", 128), ("bed", 168)]);
+        assert_eq!(super::words_before(&text(&earlier), &later), 3);
+    }
+
+    #[test]
+    fn a_full_stop_before_the_first_word_is_kept_only_between_sentences() {
+        let token = |text: &str, start_cs| Token {
+            text: text.to_string(),
+            start_cs,
+            end_cs: start_cs + 8,
+            probability: 1.0,
+        };
+        let earlier = [token(" Please", 0), token(" wait", 24), token(".", 32)];
+        assert_eq!(super::words_before(&earlier, &[token(" We", 96)]), 3);
+        assert_eq!(super::words_before(&earlier, &[token(" for", 96)]), 2);
+        let earlier = [token(" Please", 0), token(" wait", 24), token(",", 32)];
+        assert_eq!(super::words_before(&earlier, &[token(" for", 96)]), 3);
+    }
+
+    #[test]
+    fn a_text_is_not_less_certain_for_having_more_words() {
+        let words = |count: usize, probability| {
+            let word = Token {
+                text: " no".to_string(),
+                start_cs: 0,
+                end_cs: 16,
+                probability,
+            };
+            super::certainty(&vec![word; count])
+        };
+        assert!(words(2, 0.8) > words(1, 0.7));
+        assert_eq!(words(0, 0.8), 0.0);
+    }
+
     #[test]
     fn a_repeated_word_is_joined_to_itself() {
         let no = |start_cs| Token {
             text: " no".to_string(),
             start_cs,
             end_cs: start_cs + 16,
+            probability: 1.0,
         };
         let earlier = [no(304), no(328), no(352), no(456)];
         assert_eq!(super::joint(&earlier, &earlier), Some((3, 3)));
@@ -792,6 +1217,8 @@ mod tests {
         short: Vec<(usize, usize)>,
         /// Words with these numbers are missing from every pass but the first that has them.
         skipped: std::ops::RangeInclusive<usize>,
+        /// A pass, and how many words are missing from its start.
+        opening: (usize, usize),
     }
 
     #[async_trait]
@@ -807,6 +1234,9 @@ mod tests {
                     word.map_or(true, |word| !self.skipped.contains(&word))
                 });
             }
+            if pass == self.opening.0 {
+                tokens.drain(..self.opening.1);
+            }
             if let Some((_, keep)) = self.short.iter().find(|(number, _)| *number == pass) {
                 tokens.truncate(*keep);
             }
@@ -815,18 +1245,20 @@ mod tests {
     }
 
     async fn scripted(short: Vec<(usize, usize)>, audio: &[Vec<i16>]) -> (String, Vec<usize>) {
-        listen(short, 0..=0, audio).await
+        listen(short, 0..=0, (0, 0), audio).await
     }
 
     async fn listen(
         short: Vec<(usize, usize)>,
         skipped: std::ops::RangeInclusive<usize>,
+        opening: (usize, usize),
         audio: &[Vec<i16>],
     ) -> (String, Vec<usize>) {
         let decoder = Arc::new(Scripted {
             tones: ToneDecoder::default(),
             short,
             skipped,
+            opening,
         });
         let live = LiveTranscription::start(decoder.clone(), |text| text);
         for samples in audio.concat().chunks(ms(100)) {
@@ -880,8 +1312,75 @@ mod tests {
         let audio = [quiet(400), say(1..=30)];
         let (whole, _) = scripted(vec![], &audio).await;
         // Heard by the first two passes, near the end of the second.
-        let (text, passes) = listen(vec![], 14..=20, &audio).await;
+        let (text, passes) = listen(vec![], 14..=20, (0, 0), &audio).await;
         assert_eq!(text, whole, "{passes:?}");
+    }
+
+    #[tokio::test]
+    async fn an_opening_phrase_the_engine_skipped_is_recovered() {
+        let long = [quiet(400), say(1..=12), quiet(300), say(13..=16)];
+        // Here the pass that skips the phrase is also the last one.
+        let short = [quiet(400), say(1..=7)];
+        for audio in [&long[..], &short[..]] {
+            let (whole, passes) = listen(vec![], 0..=0, (0, 0), audio).await;
+            let (text, more_passes) = listen(vec![], 0..=0, (1, 4), audio).await;
+            assert_eq!(text, whole);
+            assert_eq!(more_passes.len(), passes.len() + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_opening_phrase_that_was_heard_is_not_lost_to_a_pass_that_skips_it() {
+        let audio = [quiet(200), say(1..=3), quiet(300), say(4..=8)];
+        let (whole, _) = scripted(vec![], &audio).await;
+        let (text, _) = listen(vec![], 0..=0, (2, 3), &audio).await;
+        assert_eq!(text, whole);
+    }
+
+    /// Works at the pace of a real engine.
+    #[derive(Default)]
+    struct Slow(ToneDecoder);
+
+    #[async_trait]
+    impl SpeechDecoder for Slow {
+        fn warm_up(&self) {}
+
+        async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
+            let time = Duration::from_millis(100 + samples.len() as u64 / 80);
+            let tokens = self.0.decode(samples).await;
+            tokio::time::sleep(time).await;
+            tokens
+        }
+    }
+
+    async fn speak(audio: &[i16]) -> (String, Vec<usize>) {
+        let decoder = Arc::new(Slow::default());
+        let live = LiveTranscription::start(decoder.clone(), |text| text);
+        for samples in audio.chunks(ms(100)) {
+            live.push(samples.to_vec());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let text = live.finish().await.unwrap();
+        let passes = decoder.0.passes.lock().unwrap().clone();
+        (text, passes)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_noise_before_the_speech_costs_one_short_pass() {
+        // As loud as the words, but the stand-in engine hears nothing in it.
+        let noise: Vec<i16> = quiet(600).iter().map(|sample| sample * 120).collect();
+        let speech = [say(1..=6), quiet(400), say(7..=9)].concat();
+        let still = [quiet(1_100), speech.clone()].concat();
+        let noisy = [quiet(400), noise, quiet(100), speech].concat();
+        // The user may stop at any time, also during that pass.
+        for end in (ms(2_000)..=noisy.len()).step_by(ms(100)) {
+            let (text, passes) = speak(&still[..end]).await;
+            let (noisy_text, noisy_passes) = speak(&noisy[..end]).await;
+            assert_eq!(noisy_text, text);
+            assert_eq!(noisy_passes.len(), passes.len() + 1);
+            assert!(noisy_passes[1] < SAMPLE_RATE, "{noisy_passes:?}");
+            assert_eq!(noisy_passes[2..], passes[1..]);
+        }
     }
 
     #[tokio::test]

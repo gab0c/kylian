@@ -207,14 +207,15 @@ fn parse_report(report: &str) -> Option<Vec<Token>> {
 fn parse_token(line: &str) -> Option<Token> {
     let number = |name: &str| {
         let (_, value) = line.split_once(name)?;
-        value.split_whitespace().next()?.parse().ok()
+        value.split_whitespace().next()
     };
     let (_, flag_and_text) = line.split_once(" word_start=")?;
     let (_, text) = flag_and_text.split_once('"')?;
     Some(Token {
         text: text.strip_suffix('"')?.replace('▁', " "),
-        start_cs: number(" t0=")?,
-        end_cs: number(" t1=")?,
+        start_cs: number(" t0=")?.parse().ok()?,
+        end_cs: number(" t1=")?.parse().ok()?,
+        probability: number(" p=")?.parse().ok()?,
     })
 }
 
@@ -269,9 +270,10 @@ mod tests {
             (
                 tokens[0].text.as_str(),
                 tokens[0].start_cs,
-                tokens[0].end_cs
+                tokens[0].end_cs,
+                tokens[0].probability
             ),
-            (" ¿Qué", 8, 16)
+            (" ¿Qué", 8, 16, 0.7769)
         );
         assert_eq!(tokens[1].text, "\"");
         // Silence is an empty report. Anything unexpected is a failure, not silence.
