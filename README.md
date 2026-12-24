@@ -30,7 +30,7 @@ Explicitly deferred:
 
 - AI Edit Selection.
 - Profile-specific shortcuts, custom profiles, and the vocabulary management UI.
-- Streaming or partial transcription and native whisper bindings.
+- Showing partial text while the user is speaking, and native whisper bindings.
 - Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
 - Windows, Linux, mobile, and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
@@ -193,6 +193,8 @@ engine = "parakeet"
 binary_path = "/path/to/whisper.cpp/build/bin/parakeet-cli"
 model_path = "/path/to/whisper.cpp/models/ggml-parakeet-tdt-0.6b-v3-q4_k.bin"
 ```
+
+With Parakeet, a 16 kHz mono 16-bit WAV upload is transcribed while it is still arriving, so a client that sends audio during the recording gets the text soon after the recording ends. On the same laptop, a sentence is typically ready after 0.3 s, and a minute of speech after 0.7 s. The request and response are the same as for a finished file. It takes up to 1 GB of memory during a dictation and nothing in between. One dictation at a time gets this treatment, in addition to the `max_concurrent_jobs` that run on complete recordings. Others, other formats, and any failure use the complete recording.
 
 Other Parakeet models that `parakeet-cli` can load work the same way. [Parakeet Ultra](https://huggingface.co/AshBuk/dabri-models), a third-party conversion of Moondream's fine-tune, is as fast and the same size, and copes much better with people talking in the background.
 
