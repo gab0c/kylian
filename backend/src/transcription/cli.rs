@@ -28,9 +28,8 @@ pub(super) async fn run(
         return Err(TranscriptionError::ModelMissing);
     }
 
-    let mut child = Command::new(&config.binary_path)
+    let mut child = command(config)
         .args(args)
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -51,6 +50,16 @@ pub(super) async fn run(
         .await
         .map_err(|_| TranscriptionError::Failed)?;
     normalize_transcript(&output)
+}
+
+pub(super) fn command(config: &TranscriptionConfig) -> Command {
+    let mut command = Command::new(&config.binary_path);
+    command
+        .kill_on_drop(true)
+        // By default waiting OpenMP threads spin. As soon as other programs need the CPU, they spend
+        // their time slices on that, and a one-second transcription can take more than ten.
+        .env("OMP_WAIT_POLICY", "passive");
+    command
 }
 
 /// whisper.cpp writes one line per segment, with the marker `[BLANK_AUDIO]` for a segment without
