@@ -35,11 +35,12 @@ The AOSP keyboard, which GrapheneOS ships, opens Kylian from its own microphone 
 
 ## How it behaves
 
-- **Streaming upload.** Audio is sent while you speak, so after you tap the check mark only the transcription is left to wait for.
+- **Streaming upload.** Audio is sent while you speak, in pieces of 40 ms. A backend that transcribes during the recording can have the text ready when you tap the check mark. With any other, only the transcription is left to wait for.
 - **Nothing gets lost.** If the connection drops, Kylian sends the whole recording again. If the backend is unreachable, the recording stays in memory until you retry or cancel.
 - **Text goes where you finished dictating.** If you have moved to another field by the time the text is ready, it goes to the clipboard instead.
 - **Closing the panel stops the microphone.** Less than a second of audio is dropped. Anything longer is transcribed and copied to the clipboard if the field is gone.
 - **Password fields** never record. For fields that ask keyboards not to learn, such as private browser tabs, Kylian deletes the backend's history entry after delivery. If the connection fails at that moment, an entry can remain, so check History if it matters.
+- **Dictionary.** Names and words you want spelled your way, kept by the backend. Paste a list to add one per line. To add a word from any app, select it and choose “Add to Kylian dictionary” from the menu. Kylian asks before adding it. This needs a backend with `/v1/vocabulary`; the screen says so if yours has none.
 - **AI Compose** appears when the backend reports that Ollama is ready. You can switch to it while you are already talking.
 
 ## Develop
@@ -68,4 +69,4 @@ adb shell am start -d "'kylian://connect?server=http://127.0.0.1:8787'"
 | `audio` | Microphone capture and the in-memory recording |
 | `session` | The dictation state machine, independent of Android |
 | `ime` | The voice keyboard: panel, text insertion, switching back |
-| `ui` | Setup, preferences, and history |
+| `ui` | Setup, preferences, dictionary, and history |

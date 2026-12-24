@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -84,16 +85,25 @@ private fun KylianScreens(app: KylianApp, offeredServer: String?, onOfferHandled
                 NavigationBarItem(
                     selected = tab == 1,
                     onClick = { tab = 1 },
+                    icon = { Icon(painterResource(R.drawable.ic_dictionary), contentDescription = null) },
+                    label = { Text(stringResource(R.string.tab_dictionary)) },
+                )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
                     icon = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
                     label = { Text(stringResource(R.string.tab_history)) },
                 )
             }
         },
     ) { padding ->
-        if (tab == 0) {
-            DictationScreen(app, Modifier.padding(padding))
-        } else {
-            HistoryScreen(app, Modifier.padding(padding))
+        // Keeps what was typed on a screen while another one is open.
+        rememberSaveableStateHolder().SaveableStateProvider(tab) {
+            when (tab) {
+                0 -> DictationScreen(app, Modifier.padding(padding))
+                1 -> DictionaryScreen(app, Modifier.padding(padding))
+                else -> HistoryScreen(app, Modifier.padding(padding))
+            }
         }
     }
     if (offeredServer != null) {

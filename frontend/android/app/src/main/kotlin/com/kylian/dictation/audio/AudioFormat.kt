@@ -9,6 +9,9 @@ object AudioFormat {
     const val BYTES_PER_SECOND = SAMPLE_RATE * 2
     const val WAV_HEADER_BYTES = 44
 
+    /** Audio is recorded and sent in slices of 40 ms, so the backend hears a pause as it happens. */
+    const val SLICE_BYTES = BYTES_PER_SECOND * 40 / 1_000
+
     /**
      * A WAV header. While the recording is still running its length is unknown, so [dataBytes] is
      * null and the size fields hold the maximum, which decoders read as "until the stream ends".

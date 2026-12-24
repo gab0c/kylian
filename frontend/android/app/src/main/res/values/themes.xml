@@ -5,6 +5,13 @@
         <item name="android:windowActionBar">false</item>
     </style>
 
+    <!-- Shows only its dialog, on top of the app the text was selected in. -->
+    <style name="Theme.Kylian.Dialog">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
     <style name="Theme.Kylian.Panel" parent="android:Theme.DeviceDefault.InputMethod" />
 
     <style name="PanelButton">

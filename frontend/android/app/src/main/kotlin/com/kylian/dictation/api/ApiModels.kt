@@ -97,3 +97,19 @@ data class HistoryDetail(
         )
     }
 }
+
+data class VocabularyTerm(val id: String, val term: String)
+
+data class Vocabulary(val terms: List<VocabularyTerm>, val limit: Int) {
+    companion object {
+        fun parse(json: JSONObject): Vocabulary {
+            val items = json.getJSONArray("items")
+            return Vocabulary(
+                List(items.length()) { index ->
+                    items.getJSONObject(index).run { VocabularyTerm(getString("id"), getString("term")) }
+                }.distinctBy(VocabularyTerm::id),
+                json.getJSONObject("usage").getInt("entry_limit"),
+            )
+        }
+    }
+}

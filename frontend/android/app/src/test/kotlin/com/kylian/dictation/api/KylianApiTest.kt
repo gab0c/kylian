@@ -90,6 +90,16 @@ class KylianApiTest {
         assertThrows(UnreachableException::class.java) { respondTo(302, "") { api.health() } }
     }
 
+    @Test
+    fun recognisesABackendWithoutADictionary() {
+        assertThrows(UnsupportedException::class.java) { respondTo(404, "") { api.vocabulary() } }
+        assertThrows(UnreachableException::class.java) { respondTo(200, "<html>") { api.addTerms("Kylian") } }
+        val error = assertThrows(ApiException::class.java) {
+            respondTo(404, """{"error":{"code":"vocabulary_not_found","message":"Gone"}}""") { api.deleteTerm("1") }
+        }
+        assertEquals("vocabulary_not_found", error.code)
+    }
+
     private fun respondTo(status: Int, body: String, call: suspend () -> Unit) = runBlocking {
         val serving = launch(Dispatchers.IO) {
             server.accept().use {

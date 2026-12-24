@@ -41,6 +41,21 @@
             </intent-filter>
         </activity>
 
+        <!-- "Add to dictionary" in the menu that appears when text is selected in any app. -->
+        <activity
+            android:name=".ui.AddTermActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/add_to_dictionary"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Kylian.Dialog">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".ime.KylianInputMethodService"
             android:exported="true"

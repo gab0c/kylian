@@ -12,13 +12,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 
 class KylianApp : Application() {
+    /** For work that must finish even if the screen that started it is gone. */
+    val scope = MainScope()
     val preferences by lazy { Preferences(this) }
     val api get() = KylianApi(preferences.settings.value.serverUrl)
 
     /** Lives as long as the process, so a dictation survives the keyboard being closed. */
     val dictation by lazy {
         DictationController(
-            scope = MainScope(),
+            scope = scope,
             captureDispatcher = Dispatchers.IO,
             capture = MicrophoneCapture(this),
             connect = ::api,

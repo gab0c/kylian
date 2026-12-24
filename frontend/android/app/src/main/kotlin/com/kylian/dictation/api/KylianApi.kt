@@ -11,6 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -23,7 +24,10 @@ import java.util.UUID
 class ApiException(val code: String, override val message: String) : Exception(message)
 
 /** The backend could not be reached, or did not answer like a Kylian backend. */
-class UnreachableException(cause: Exception? = null) : Exception(cause)
+open class UnreachableException(cause: Exception? = null) : Exception(cause)
+
+/** The backend does not know the address, most likely because it is older than the feature. */
+class UnsupportedException : UnreachableException()
 
 data class DictationRequest(val mode: DictationMode, val profile: String, val language: String?)
 
@@ -56,6 +60,33 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
             HistoryDetail.parse(sendJson("POST", "/v1/history/$id/regenerate", JSONObject(), TRANSCRIPTION_TIMEOUT_MS))
         }
 
+    suspend fun vocabulary(): Vocabulary = decodeResponse { Vocabulary.parse(get("/v1/vocabulary")) }
+
+    /**
+     * Adds a word or phrase, or a list with one per line. A list is added as a whole or not at all,
+     * and the backend names the line it refuses.
+     */
+    suspend fun addTerms(text: String) {
+        val lines = text.lines()
+        decodeResponse {
+            if (lines.size == 1) {
+                sendJson("POST", "/v1/vocabulary", JSONObject().put("term", lines.single()), DEFAULT_TIMEOUT_MS)
+            } else {
+                sendJson("POST", "/v1/vocabulary/batch", JSONObject().put("terms", JSONArray(lines)), DEFAULT_TIMEOUT_MS)
+            }
+        }
+    }
+
+    suspend fun changeTerm(id: String, term: String) {
+        decodeResponse {
+            sendJson("PUT", "/v1/vocabulary/$id", JSONObject().put("term", term), DEFAULT_TIMEOUT_MS)
+        }
+    }
+
+    suspend fun deleteTerm(id: String) {
+        call("DELETE", "/v1/vocabulary/$id", DEFAULT_TIMEOUT_MS) { readBody() }
+    }
+
     override suspend fun deleteHistory(id: String) {
         call("DELETE", "/v1/history/$id", DEFAULT_TIMEOUT_MS) { readBody() }
     }
@@ -71,7 +102,7 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
         val body = call("POST", "/v1/dictate", TRANSCRIPTION_TIMEOUT_MS) {
             doOutput = true
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            setChunkedStreamingMode(UPLOAD_CHUNK_BYTES)
+            setChunkedStreamingMode(AudioFormat.SLICE_BYTES)
             // Closing writes the final HTTP chunk. On interruption let call() disconnect instead.
             val out = outputStream
             writeDictation(out, boundary, audio, request)
@@ -93,12 +124,13 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
                 ).toByteArray(),
         )
         out.write(AudioFormat.wavHeader(if (audio.isClosed) audio.size else null))
-        val chunk = ByteArray(UPLOAD_CHUNK_BYTES)
+        val chunk = ByteArray(READ_BUFFER_BYTES)
         var offset = 0
         while (true) {
             val count = audio.read(offset, chunk)
             if (count < 0) break
             out.write(chunk, 0, count)
+            out.flush()
             offset += count
         }
         val final = request()
@@ -164,7 +196,7 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
         val error = try {
             JSONObject(body).getJSONObject("error")
         } catch (_: JSONException) {
-            throw UnreachableException()
+            throw if (status == HttpURLConnection.HTTP_NOT_FOUND) UnsupportedException() else UnreachableException()
         }
         throw ApiException(error.optString("code"), error.optString("message"))
     }
@@ -180,6 +212,6 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
         const val HEALTH_TIMEOUT_MS = 5_000
         const val DEFAULT_TIMEOUT_MS = 15_000
         const val TRANSCRIPTION_TIMEOUT_MS = 300_000
-        const val UPLOAD_CHUNK_BYTES = 6_400
+        const val READ_BUFFER_BYTES = 32_000
     }
 }

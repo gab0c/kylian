@@ -80,7 +80,10 @@ class MicrophoneCapture(private val context: Context) : AudioCapture {
             var peak = 0
             var live = false
             var tailBytes = 0
-            while (tailBytes < TAIL_BYTES && control() != CaptureControl.ABORT) {
+            while (tailBytes < TAIL_BYTES) {
+                // Asked before reading, so only audio from after the tap counts as the tail.
+                val now = control()
+                if (now == CaptureControl.ABORT) break
                 val count = recorder.read(slice, 0, slice.size)
                 if (count < 0) throw CaptureException(CaptureError.UNAVAILABLE)
                 buffer.append(slice, count)
@@ -91,7 +94,7 @@ class MicrophoneCapture(private val context: Context) : AudioCapture {
                     listener.onLive()
                 }
                 listener.onLevel(loudness.level)
-                if (control() == CaptureControl.FINISH) tailBytes += count
+                if (now == CaptureControl.FINISH) tailBytes += count
             }
             return peak
         } catch (_: IllegalStateException) {
@@ -128,8 +131,8 @@ class MicrophoneCapture(private val context: Context) : AudioCapture {
     }
 
     private companion object {
-        const val SLICE_BYTES = AudioFormat.BYTES_PER_SECOND * 40 / 1_000
-        const val TAIL_BYTES = AudioFormat.BYTES_PER_SECOND * 160 / 1_000
+        const val SLICE_BYTES = AudioFormat.SLICE_BYTES
+        const val TAIL_BYTES = AudioFormat.BYTES_PER_SECOND * 80 / 1_000
     }
 }
 

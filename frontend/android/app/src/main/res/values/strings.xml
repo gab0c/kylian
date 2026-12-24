@@ -40,6 +40,7 @@
 
     <!-- App -->
     <string name="tab_dictation">Dictation</string>
+    <string name="tab_dictionary">Dictionary</string>
     <string name="tab_history">History</string>
     <string name="setup_done">Done</string>
     <string name="setup_server">Your computer</string>
@@ -74,6 +75,17 @@
     <string name="server_insecure">Use https:// for addresses outside your private network</string>
     <string name="server_unreachable">No Kylian backend answered at this address</string>
     <string name="server_local_network">Kylian needs local network access to reach this address</string>
+
+    <string name="dictionary_explanation">Names and words Kylian should spell your way. They apply from your next dictation.</string>
+    <string name="dictionary_label">Word or short phrase</string>
+    <string name="dictionary_add">Add</string>
+    <string name="dictionary_save">Save</string>
+    <string name="dictionary_edit">Edit word</string>
+    <string name="dictionary_usage">%1$d of %2$d words</string>
+    <string name="dictionary_unsupported">Your computer runs an older Kylian backend without a dictionary. Update it to use this.</string>
+    <string name="dictionary_unreachable">Can’t reach your computer, where the dictionary is kept</string>
+    <string name="add_to_dictionary">Add to Kylian dictionary</string>
+    <string name="added_to_dictionary">Added “%1$s” to the dictionary</string>
 
     <string name="history_empty">Your dictations will show up here</string>
     <string name="history_unreachable">Can’t reach your computer, where history is kept</string>
