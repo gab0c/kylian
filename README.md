@@ -194,6 +194,8 @@ binary_path = "/path/to/whisper.cpp/build/bin/parakeet-cli"
 model_path = "/path/to/whisper.cpp/models/ggml-parakeet-tdt-0.6b-v3-q4_k.bin"
 ```
 
+Other Parakeet models that `parakeet-cli` can load work the same way. [Parakeet Ultra](https://huggingface.co/AshBuk/dabri-models), a third-party conversion of Moondream's fine-tune, is as fast and the same size, and copes much better with people talking in the background.
+
 Startup also enforces resource-safety caps: `max_upload_bytes` may not exceed
 100 MiB, `max_audio_duration_seconds` may not exceed 3600, and
 `max_concurrent_jobs` may not exceed 32. The defaults remain 25 MiB, 600 seconds,
