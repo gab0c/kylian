@@ -17,7 +17,7 @@ Implemented for Standard Dictation:
 
 - Axum/Tokio local HTTP service with versioned `/v1` APIs.
 - FFmpeg audio validation and normalization.
-- Local `whisper.cpp` CLI transcription.
+- Local Whisper or Parakeet transcription with a personal vocabulary managed through the backend API.
 - Local Standard Dictation profile behavior plus optional, recoverable Ollama AI features.
 - Six backend-owned built-in profiles.
 - SQLite processing and delivery history.
@@ -29,7 +29,7 @@ Implemented for Standard Dictation:
 Explicitly deferred:
 
 - AI Edit Selection.
-- Profile-specific shortcuts, custom profiles, and vocabulary.
+- Profile-specific shortcuts, custom profiles, and the vocabulary management UI.
 - Streaming or partial transcription and native whisper bindings.
 - Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
 - Windows, Linux, mobile, and browser clients.
@@ -261,12 +261,63 @@ Returns HTTP 200 while the service is running. Missing dependencies produce `deg
     "whisper": "ready",
     "model": "ready",
     "ollama": "unavailable",
-    "history": "ready"
+    "history": "ready",
+    "vocabulary": "ready",
+    "vocabulary_hinting": "ready"
   }
 }
 ```
 
 Component states are `ready`, `unavailable`, or `disabled`. An unavailable Ollama component does not prevent Standard Dictation; AI Compose reports a typed AI failure.
+
+The `vocabulary` component checks storage. `vocabulary_hinting` checks whether the configured engine supports applying terms. Dictation works without either, so they do not change `status`. The existing `whisper` and `model` components still report binary and model availability for both engines.
+
+### Personal vocabulary
+
+The backend stores preferred spellings in the configured SQLite database, even when history is disabled. Deleting history leaves vocabulary intact. Changes apply to the next audio transcription, including raw Standard Dictation and AI Compose. Each request reads one ordered snapshot. The list is never sent to Ollama, written to history, logged, or used for regeneration. As usual, a term that appears in the resulting transcript can reach history or AI Compose as part of that text.
+
+- **Whisper** receives the preferred terms joined with `, ` as one `--prompt` argument. Use a `whisper-cli` build that advertises `--prompt` in `--help`, as the bootstrap build does. The hint is probabilistic and subject to the model's context limit. Local tools that can inspect process arguments may see the prompt while Whisper runs. An empty list, unreadable storage or unsupported flag leaves the prompt out.
+- **Parakeet** receives no prompt. The backend restores spelling after transcription by comparing consecutive words without case, accents or separators. Keys of at least five characters also allow English and Spanish sound-alikes. Keys of at least nine allow one sound-key edit at the same word count. Prefer distinctive terms. A common word that shares a spelling with a brand can also be capitalized.
+
+Send JSON with `Content-Type: application/json` and a maximum body size of 64 KiB. A term is trimmed, keeps its spelling and internal spaces, and must contain 1–100 Unicode scalar values with no control characters or line breaks. NFC normalization and Unicode case folding detect duplicates. Accents remain significant. The dictionary holds at most 200 terms and 4,000 scalar values in total, excluding separators.
+
+| Method and path | Request | HTTP 200 response |
+| --- | --- | --- |
+| `GET /v1/vocabulary` | — | `items` ordered by normalized key and `usage` |
+| `POST /v1/vocabulary` | `{"term":"Kylian"}` | Created `item` and `usage` |
+| `POST /v1/vocabulary/batch` | `{"terms":["pgvector","OpenAI API"]}` | Created `items` in input order and total `usage` |
+| `GET /v1/vocabulary/:id` | — | `item` and `usage` |
+| `PUT /v1/vocabulary/:id` | `{"term":"Kylian API"}` | Updated `item` with the same UUID and `usage` |
+| `DELETE /v1/vocabulary/:id` | — | `usage` |
+| `DELETE /v1/vocabulary` | — | Zeroed `usage` |
+
+Example list response (timestamps are UTC RFC 3339 and may include fractional seconds)
+
+```json
+{
+  "items": [{
+    "id": "a4f70402-2730-4c38-b2ee-70368c8ddb9f",
+    "term": "Kylian",
+    "created_at": "2026-01-01T12:00:00Z",
+    "updated_at": "2026-01-01T12:00:00Z"
+  }],
+  "usage": {"entries": 1, "entry_limit": 200, "characters": 6, "character_limit": 4000}
+}
+```
+
+Batches are atomic. Send one string per line, including blanks to retain the original line numbers. Blank strings are skipped, commas stay inside terms, and an empty or all-blank batch fails. Per-term errors identify the one-based array position without echoing the term.
+
+```json
+{"error":{"code":"vocabulary_duplicate","message":"Line 2: This term already exists"}}
+```
+
+| HTTP status | Error codes |
+| --- | --- |
+| 400 | `vocabulary_term_empty`, `vocabulary_term_too_long`, `vocabulary_term_invalid`, `invalid_id`, `invalid_request` |
+| 404 | `vocabulary_not_found` |
+| 409 | `vocabulary_duplicate`, `vocabulary_entry_limit`, `vocabulary_character_limit` |
+| 413 | `invalid_request` (body too large) |
+| 503 | `vocabulary_unavailable` |
 
 ### `GET /v1/profiles`
 

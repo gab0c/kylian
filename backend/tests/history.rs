@@ -66,7 +66,7 @@ async fn fresh_database_applies_migrations_and_round_trips_full_lifecycle() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(applied_migrations, 3);
+    assert_eq!(applied_migrations, 4);
     pool.close().await;
 }
 
@@ -152,7 +152,7 @@ async fn existing_0001_database_is_upgraded_without_losing_legacy_rows() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied_after_upgrade, vec![1, 2, 3]);
+    assert_eq!(applied_after_upgrade, vec![1, 2, 3, 4]);
     pool.close().await;
 
     let reopened = SqliteHistoryRepository::connect(path.to_str().unwrap())

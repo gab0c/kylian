@@ -31,6 +31,7 @@ fn whisper_command_uses_fixed_arguments() {
         &PathBuf::from("/tmp/prepared.wav"),
         &PathBuf::from("/tmp/transcript"),
         "en",
+        &[],
     );
     let expected: Vec<String> = vec![
         "--model",
@@ -100,4 +101,22 @@ fn accepted_mime_aliases_match_plan() {
     assert!(!local_dictation_backend::audio::is_supported_content_type(
         "video/mp4"
     ));
+}
+
+#[test]
+fn whisper_prompt_is_one_literal_bounded_argument() {
+    let engine = WhisperCliTranscriptionEngine::new(TranscriptionConfig::default());
+    let args =
+        |terms: &[String]| engine.command_args("audio".as_ref(), "out".as_ref(), "en", terms);
+    let base = args(&[]);
+    let terms = ["Kylian", "OpenAI API", "x, y; $(echo hi) --file"].map(String::from);
+    let hinted = args(&terms);
+    assert_eq!(hinted[..base.len()], base);
+    assert_eq!(
+        &hinted[base.len()..],
+        ["--prompt", "Kylian, OpenAI API, x, y; $(echo hi) --file"]
+    );
+    assert_eq!(args(&vec!["é".repeat(100); 41]), base);
+    assert_eq!(args(&vec!["x".to_string(); 201]), base);
+    assert_eq!(args(&["bad\0term".to_string()]), base);
 }

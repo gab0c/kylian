@@ -8,6 +8,8 @@ use axum::{
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::vocabulary::{Problem, VocabularyError};
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("configuration file does not exist: {0}")]
@@ -108,6 +110,10 @@ pub enum HistoryError {
 
 #[derive(Debug, Error)]
 pub enum ApiError {
+    #[error("vocabulary error")]
+    Vocabulary(VocabularyError),
+    #[error("vocabulary request too large")]
+    VocabularyBodyTooLarge,
     #[error(transparent)]
     Audio(#[from] AudioError),
     #[error(transparent)]
@@ -143,9 +149,69 @@ pub struct ErrorBody {
     pub message: String,
 }
 
+impl From<VocabularyError> for ApiError {
+    fn from(value: VocabularyError) -> Self {
+        Self::Vocabulary(value)
+    }
+}
+
 impl ApiError {
     pub fn code_status_message(&self) -> (&'static str, StatusCode, &'static str) {
         match self {
+            Self::VocabularyBodyTooLarge => (
+                "invalid_request",
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Vocabulary request exceeds 64 KiB",
+            ),
+            Self::Vocabulary(VocabularyError::Unavailable) => (
+                "vocabulary_unavailable",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Vocabulary storage is unavailable",
+            ),
+            Self::Vocabulary(VocabularyError::NotFound) => (
+                "vocabulary_not_found",
+                StatusCode::NOT_FOUND,
+                "Vocabulary entry was not found",
+            ),
+            Self::Vocabulary(
+                VocabularyError::Invalid(problem) | VocabularyError::Line(_, problem),
+            ) => match problem {
+                Problem::NotString => (
+                    "invalid_request",
+                    StatusCode::BAD_REQUEST,
+                    "Each term must be a string",
+                ),
+                Problem::Empty => (
+                    "vocabulary_term_empty",
+                    StatusCode::BAD_REQUEST,
+                    "Enter a vocabulary term",
+                ),
+                Problem::TooLong => (
+                    "vocabulary_term_too_long",
+                    StatusCode::BAD_REQUEST,
+                    "A term can contain at most 100 characters",
+                ),
+                Problem::Invalid => (
+                    "vocabulary_term_invalid",
+                    StatusCode::BAD_REQUEST,
+                    "Remove line breaks and control characters",
+                ),
+                Problem::Duplicate => (
+                    "vocabulary_duplicate",
+                    StatusCode::CONFLICT,
+                    "This term already exists",
+                ),
+                Problem::EntryLimit => (
+                    "vocabulary_entry_limit",
+                    StatusCode::CONFLICT,
+                    "Vocabulary can contain at most 200 entries",
+                ),
+                Problem::CharacterLimit => (
+                    "vocabulary_character_limit",
+                    StatusCode::CONFLICT,
+                    "Vocabulary can contain at most 4000 characters",
+                ),
+            },
             Self::MissingAudio | Self::Audio(AudioError::MissingAudio) => (
                 "missing_audio",
                 StatusCode::BAD_REQUEST,
@@ -285,11 +351,12 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (code, status, message) = self.code_status_message();
+        let message = match self {
+            Self::Vocabulary(VocabularyError::Line(line, _)) => format!("Line {line}: {message}"),
+            _ => message.to_string(),
+        };
         let body = Json(ErrorEnvelope {
-            error: ErrorBody {
-                code,
-                message: message.to_string(),
-            },
+            error: ErrorBody { code, message },
         });
         (status, body).into_response()
     }

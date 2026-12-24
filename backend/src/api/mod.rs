@@ -3,6 +3,7 @@ pub mod health;
 pub mod history;
 pub mod models;
 pub mod profiles;
+mod vocabulary;
 
 use axum::{
     routing::{get, post, put},
@@ -13,6 +14,7 @@ use crate::AppState;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(vocabulary::routes())
         .route("/health", get(health::health))
         .route("/v1/dictate", post(dictate::dictate))
         .route("/v1/profiles", get(profiles::list_profiles))

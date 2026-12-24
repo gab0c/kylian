@@ -85,7 +85,17 @@ pub async fn dictate(
     let total_start = Instant::now();
     let transcription_start = Instant::now();
     let prepared = state.audio.prepare(upload).await?;
-    let transcript = state.transcription.transcribe(&prepared, &language).await?;
+    let vocabulary = match &state.vocabulary {
+        Some(repo) => repo.snapshot().await.unwrap_or_else(|_| {
+            tracing::warn!("Vocabulary read failed, continuing without hints");
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let transcript = state
+        .transcription
+        .transcribe(&prepared, &language, &vocabulary)
+        .await?;
     if transcript.raw_text.trim().is_empty() {
         return Err(TranscriptionError::Failed.into());
     }

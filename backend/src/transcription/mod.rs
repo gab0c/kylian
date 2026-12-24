@@ -1,5 +1,6 @@
 mod cli;
 pub mod parakeet_cli;
+pub mod vocabulary;
 pub mod whisper_cli;
 
 use async_trait::async_trait;
@@ -20,5 +21,6 @@ pub trait TranscriptionEngine: Send + Sync {
         &self,
         audio: &PreparedAudio,
         language: &str,
+        vocabulary: &[String],
     ) -> Result<TranscriptionResult, TranscriptionError>;
 }
