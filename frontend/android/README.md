@@ -43,7 +43,7 @@ Switch the mode selector at the top of Kylian to **Your computer** to dictate th
 
 ## How it behaves
 
-- **Live streaming transcription.** Audio is captured in 40 ms slices and transcribed while you speak. On-device Parakeet pre-warms as the voice panel opens, transcribes at natural pauses, and cancels any superseded pass when you tap the check mark so text appears in a fraction of a second. In computer mode, audio streams over chunked HTTP.
+- **Live streaming transcription.** Audio is captured in 40 ms slices and transcribed while you speak. On-device Parakeet pre-warms as the voice panel opens and transcribes about once a second, so the panel shows your words phrase by phrase and little is left to do when you tap the check mark. The last words on the panel can still change; nothing is typed into the app before you tap it. In computer mode, audio streams over chunked HTTP.
 - **Memory hygiene.** The loaded on-device model uses ~466 MB of native RAM during live dictation and is unloaded automatically after 5 minutes of inactivity or when Android requests a memory trim.
 - **Nothing gets lost.** Recordings stay in memory only and are never written to storage. If a remote connection drops, Kylian resends automatically or keeps the recording until you retry or cancel.
 - **Text goes where you finished dictating.** If you have moved to another field by the time the text is ready, it goes to the clipboard instead.

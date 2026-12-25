@@ -56,7 +56,9 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         app.preferences.keyboardSelected = true
         dictation.target = this
         scope.launch {
-            combine(dictation.state, panelContext, ::Pair).collect { (state, context) -> panel?.render(state, context) }
+            combine(dictation.state, panelContext, dictation.preview, ::Triple).collect { (state, context, preview) ->
+                panel?.render(state, context, preview)
+            }
         }
         scope.launch { dictation.state.collect(::onStateChanged) }
         scope.launch {
@@ -75,7 +77,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     override fun onCreateInputView(): View {
         val created = VoicePanel(ContextThemeWrapper(this, R.style.Theme_Kylian_Panel), this)
         panel = created
-        created.render(dictation.state.value, panelContext.value)
+        created.render(dictation.state.value, panelContext.value, dictation.preview.value)
         return created.view
     }
 

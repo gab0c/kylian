@@ -1,6 +1,7 @@
 package com.kylian.dictation.local
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ReceiveChannel
@@ -15,16 +16,28 @@ import kotlin.math.pow
 /**
  * Transcribes a dictation while the user is still speaking.
  *
- * Mirrors Kylian's live-transcription algorithm: every pause in speech, or every few seconds
- * without one, starts a Parakeet pass covering new speech plus a small overlap. Passes are spliced
- * where neighboring words agree in text and timestamp, and optional passes recover skipped opening
- * phrases or uncertain single words. When recording ends, any superseded in-flight pass is
- * cancelled immediately so the native engine aborts and serves the final pass right away.
+ * Follows the backend's live transcription, tuned for a phone: every possible end of speech, or every
+ * 0.9 seconds without one, starts a Parakeet pass covering new speech plus a small overlap. Passes
+ * are spliced where neighboring words agree in text and timestamp, and optional passes recover
+ * skipped opening phrases or uncertain single words.
+ *
+ * The pass at a possible end of speech looks back only briefly, as the user may be waiting for it. If
+ * they are not, it is repeated with more context. When recording ends, any superseded in-flight pass
+ * is cancelled immediately so the native engine aborts and serves the final pass right away.
  */
 object LiveTranscriber {
     const val SAMPLE_RATE = 16_000
     internal const val SLICE = SAMPLE_RATE / 50 // 20 ms
     private const val PAUSE_SLICES = 8
+
+    /**
+     * A pass starts this soon after a word, in case the user is done. If they go on before it is a
+     * real pause, the pass is dropped.
+     */
+    private const val EARLY_SLICES = 3
+
+    /** Once the user is done and it has been quiet for this long, nothing more is coming. */
+    private const val SETTLED_SLICES = 5
     private const val MARGIN_SLICES = 7
     private const val SURE = 0.8f
     private const val MAX_LONE_SLICES = 60
@@ -32,11 +45,26 @@ object LiveTranscriber {
     private const val LEVEL_HISTORY_SLICES = 30 * 50
     private const val MIN_CONTRAST_DB = 12.0f
 
-    private const val MAX_WAIT_SLICES = 4 * 50
-    private const val OVERLAP_CS = 150
-    private const val GAP_SEARCH_CS = 200
+    /** Speech without a pause is transcribed this often, so little is left to do at the end. */
+    private const val MAX_WAIT_SLICES = 45
+
+    /**
+     * How far a pass reaches back into earlier text at first, and with each retry. Reaching back further
+     * than this would keep the user waiting for seconds.
+     */
+    private class Reach(val overlapCs: IntArray, val gapSearchCs: Int)
+
+    private val THOROUGH = Reach(intArrayOf(150, 300, 600), gapSearchCs = 100)
+
+    /**
+     * For the pass the user may be waiting for. Now and then the engine hears nothing in a short pass,
+     * and starting it only slightly earlier brings the words back.
+     */
+    private val QUICK = Reach(intArrayOf(80, 200, 400), gapSearchCs = 40)
+
     private const val EDGE_CS = 120
-    private const val TIME_TOLERANCE_CS = 30
+    private const val TIME_TOLERANCE_CS = 40
+    private const val LONG_WORD = 4
     private const val LONG_SILENCE_CS = 300
     private const val MAX_RETRIES = 2
     private const val MAX_REPEAT_CS = 2_000
@@ -48,6 +76,9 @@ object LiveTranscriber {
         data class NewSpeech(val tight: IntRange?) : Purpose
         data object Opening : Purpose
         data object SecondOpinion : Purpose
+
+        /** Repeats a quick pass with more context, unless the user is done or goes on first. */
+        data class Review(val before: List<Token>) : Purpose
     }
 
     internal data class Pass(
@@ -57,6 +88,10 @@ object LiveTranscriber {
         /** Sample index up to which all prior speech is accounted for once accepted. */
         val heard: Int,
         val purpose: Purpose,
+        /** Started right after a word, before it was clear that the user paused. */
+        val early: Boolean = false,
+        /** Where the same pass would start with more context. */
+        val reviewFrom: Int = start,
     ) {
         val sampleCount: Int get() = (endExclusive - start).coerceAtLeast(0)
 
@@ -70,15 +105,22 @@ object LiveTranscriber {
         val deferred: Deferred<List<Token>>,
     )
 
+    /**
+     * [userDone] completes when the user says they are done, which can be a little before [audio] ends.
+     * [onText] gets the text so far whenever there is more of it. Its last words can still change.
+     */
     suspend fun transcribe(
         decoder: SpeechDecoder,
         audio: ReceiveChannel<ShortArray>,
+        userDone: Deferred<Unit> = CompletableDeferred(),
+        onText: (String) -> Unit = {},
         clockNanos: () -> Long = System::nanoTime,
     ): String = coroutineScope {
         decoder.warmUp()
         val dictation = Dictation()
         var running: Running? = null
         var audioClosed = false
+        var finishing = false
         var pace = 0.2
 
         fun launchPass(pass: Pass): Running {
@@ -91,69 +133,68 @@ object LiveTranscriber {
                 } catch (error: Throwable) {
                     when (pass.purpose) {
                         is Purpose.NewSpeech -> throw error
-                        Purpose.Opening, Purpose.SecondOpinion -> emptyList()
+                        else -> emptyList()
                     }
                 }
             }
             return Running(pass, clockNanos(), deferred)
         }
 
+        /** [active] misses the latest speech, and one new pass over everything unheard would end sooner. */
+        fun isSlowerThanRestart(active: Running): Boolean {
+            if (!dictation.speechAfter(active.pass.heard)) return false
+            val elapsed = (clockNanos() - active.startedNanos).coerceAtLeast(0L) / 1_000_000_000.0
+            val remaining = active.pass.work() * pace - elapsed
+            val saved = (active.pass.heard - dictation.heard).toDouble() / SAMPLE_RATE * pace
+            return remaining > saved
+        }
+
         try {
             while (!audioClosed) {
                 val active = running
-                if (active == null) {
-                    val result = audio.receiveCatching()
-                    val chunk = result.getOrNull()
-                    if (chunk == null) {
-                        audioClosed = true
-                    } else {
-                        dictation.push(chunk)
+                select<Unit> {
+                    audio.onReceiveCatching { result ->
+                        val chunk = result.getOrNull()
+                        if (chunk == null) audioClosed = true else dictation.push(chunk)
                     }
-                } else {
-                    select<Unit> {
-                        audio.onReceiveCatching { result ->
-                            val chunk = result.getOrNull()
-                            if (chunk == null) {
-                                audioClosed = true
-                            } else {
-                                dictation.push(chunk)
-                            }
-                        }
-                        active.deferred.onAwait { tokens ->
-                            running = null
-                            val elapsed = ((clockNanos() - active.startedNanos).coerceAtLeast(1L)) / 1_000_000_000.0
-                            pace = elapsed / active.pass.work()
-                            dictation.accept(active.pass, tokens)
-                        }
+                    active?.deferred?.onAwait { tokens ->
+                        running = null
+                        val elapsed = ((clockNanos() - active.startedNanos).coerceAtLeast(1L)) / 1_000_000_000.0
+                        pace = elapsed / active.pass.work()
+                        dictation.accept(active.pass, tokens)
+                        onText(dictation.text())
                     }
+                    if (!finishing) userDone.onAwait { finishing = true }
                 }
+                // The recorder keeps a short tail in case Done cut off a word. After silence it need not.
+                if (finishing && dictation.hasSettled()) audioClosed = true
+                if (audioClosed) break
 
-                if (!audioClosed && running == null) {
-                    val next = dictation.nextPass()?.takeIf { it.purpose != Purpose.SecondOpinion || !audioClosed }
-                    if (next != null) {
-                        running = launchPass(next)
+                running?.let {
+                    val superseded = when (it.pass.purpose) {
+                        is Purpose.NewSpeech -> dictation.wentOnAfter(it.pass) || (dictation.mayBeDone() && isSlowerThanRestart(it))
+                        is Purpose.Review -> dictation.hasNewSpeechPass()
+                        else -> false
+                    }
+                    if (superseded) {
+                        it.deferred.cancel()
+                        running = null
                     }
                 }
-                if (!audioClosed) {
-                    val covered = running?.pass?.heard ?: dictation.heard
-                    if (dictation.unheardSpeech(covered) != null) {
-                        decoder.warmUp()
-                    }
-                }
+                if (running == null) running = dictation.nextPass()?.let(::launchPass)
+                val covered = running?.pass?.heard ?: dictation.heard
+                if (dictation.unheardSpeech(covered) != null) decoder.warmUp()
             }
 
-            // All audio has arrived. Cancel an in-flight pass if restarting with all remaining audio is faster.
-            running?.let { active ->
-                val elapsed = ((clockNanos() - active.startedNanos).coerceAtLeast(0L)) / 1_000_000_000.0
-                val remaining = active.pass.work() * pace - elapsed
-                val saved = (active.pass.heard - dictation.heard).toDouble() / SAMPLE_RATE * pace
-                val unwanted = when (active.pass.purpose) {
-                    is Purpose.NewSpeech -> dictation.speechAfter(active.pass.heard) && remaining > saved
+            // Nothing more is coming. Cancel an in-flight pass if restarting with all remaining audio is faster.
+            running?.let {
+                val unwanted = when (it.pass.purpose) {
+                    is Purpose.NewSpeech -> isSlowerThanRestart(it)
                     Purpose.Opening -> false
-                    Purpose.SecondOpinion -> true
+                    Purpose.SecondOpinion, is Purpose.Review -> true
                 }
                 if (unwanted) {
-                    active.deferred.cancel()
+                    it.deferred.cancel()
                     running = null
                 }
             }
@@ -164,6 +205,7 @@ object LiveTranscriber {
                     ?: break
                 val tokens = active.deferred.await()
                 dictation.accept(active.pass, tokens)
+                onText(dictation.text())
             }
 
             val finalText = dictation.text()
@@ -275,18 +317,50 @@ object LiveTranscriber {
         }
 
         fun nextPass(): Pass? {
-            extra?.let { return it }
+            val review = extra?.takeIf { it.purpose is Purpose.Review }
+            return if (review != null) newSpeechPass() ?: review else extra ?: newSpeechPass()
+        }
+
+        fun hasNewSpeechPass() = newSpeechPass() != null
+
+        /**
+         * It has just gone quiet after a few words that no finished pass covers. With more words waiting,
+         * a running pass must finish: someone who speaks with many short gaps would get no text at all.
+         */
+        fun mayBeDone(): Boolean {
+            val (first, last) = unheardSpeech(heard) ?: return false
+            return levelCount - 1 - last >= EARLY_SLICES && levelCount - first < 2 * MAX_WAIT_SLICES
+        }
+
+        private fun newSpeechPass(): Pass? {
             val (first, last) = unheardSpeech(heard) ?: return null
-            val paused = (levelCount - 1 - last) >= PAUSE_SLICES
+            val paused = (levelCount - 1 - last) >= EARLY_SLICES
             val overdue = (levelCount - first) >= MAX_WAIT_SLICES
-            return if (paused || overdue) buildPass(first, last) else null
+            return when {
+                paused -> buildPass(first, last, early = true, QUICK)
+                overdue -> buildPass(first, last, early = false, THOROUGH)
+                else -> null
+            }
+        }
+
+        /** The end of speech that [pass] was started for turned out to be a gap within it. */
+        fun wentOnAfter(pass: Pass): Boolean {
+            if (!pass.early) return false
+            val (first, _) = unheardSpeech(pass.heard) ?: return false
+            return first - pass.heard / SLICE < PAUSE_SLICES
+        }
+
+        fun hasSettled(): Boolean {
+            val t = threshold ?: return false
+            return levelCount >= SETTLED_SLICES &&
+                (levelCount - SETTLED_SLICES until levelCount).all { levels[it] <= t }
         }
 
         fun lastPass(): Pass? {
             extra?.takeIf { it.purpose == Purpose.Opening }?.let { return it }
             if (heard > 0 && !speechAfter(heard)) return null
             val speech = unheardSpeech(heard)
-            if (speech != null) return buildPass(speech.first, speech.second)
+            if (speech != null) return buildPass(speech.first, speech.second, early = false, QUICK)
             return if (sampleCount > heard) {
                 Pass(0, sampleCount, sampleCount, Purpose.NewSpeech(null))
             } else {
@@ -294,7 +368,7 @@ object LiveTranscriber {
             }
         }
 
-        private fun buildPass(first: Int, last: Int): Pass {
+        private fun buildPass(first: Int, last: Int, early: Boolean, reach: Reach): Pass {
             val end = min((last + 1 + MARGIN_SLICES) * SLICE, sampleCount)
             val fresh = max(0, first - MARGIN_SLICES) * SLICE
             val lone = heard == 0 && (last - first) < MAX_LONE_SLICES
@@ -305,15 +379,18 @@ object LiveTranscriber {
             } else {
                 null
             }
+            val start = overlapStart(fresh, reach)
             return Pass(
-                start = overlapStart(fresh),
+                start = start,
                 endExclusive = end,
                 heard = (last + 1) * SLICE,
                 purpose = Purpose.NewSpeech(tight),
+                early = early,
+                reviewFrom = if (early) overlapStart(fresh, THOROUGH) else start,
             )
         }
 
-        private fun overlapStart(fresh: Int): Int {
+        private fun overlapStart(fresh: Int, reach: Reach): Int {
             val latest = tokens.lastOrNull()
             if (latest == null) {
                 val since = if (heard == 0) 0 else MAX_REPEAT_CS
@@ -328,10 +405,10 @@ object LiveTranscriber {
                 return fresh
             }
             val start = beginning()
-            val overlap = OVERLAP_CS shl (2 * retries)
+            val overlap = reach.overlapCs[retries]
             if (latest.endCs < overlap) return start
             val target = latest.endCs - overlap
-            val earliest = max(0, target - GAP_SEARCH_CS)
+            val earliest = max(0, target - reach.gapSearchCs)
 
             var bestGapStart = -1
             var bestGapEnd = -1
@@ -422,19 +499,25 @@ object LiveTranscriber {
                     }
                     return
                 }
+                is Purpose.Review -> {
+                    if (previousExtra == null) return
+                    val quick = tokens.toList()
+                    tokens.clear()
+                    tokens.addAll(p.before)
+                    if (!join(shifted, offset, pass)) {
+                        tokens.clear()
+                        tokens.addAll(quick)
+                    }
+                    return
+                }
             }
 
             val firstWords = tokens.isEmpty()
-            val whole = pass.start <= beginning()
-            val joined = splice(shifted, offset, whole)
-            if (joined == null) {
+            val before = tokens.toList()
+            if (!join(shifted, offset, pass)) {
                 retries++
                 return
             }
-            val (keep, skip) = joined
-            if (keep < tokens.size) tokens.subList(keep, tokens.size).clear()
-            if (skip < shifted.size) tokens.addAll(shifted.subList(skip, shifted.size))
-
             retries = 0
             heard = pass.heard
             if (firstWords && tokens.isNotEmpty()) {
@@ -442,6 +525,16 @@ object LiveTranscriber {
                 extra = skippedOpening(pass.start)
                     ?: doubtful?.let { Pass(it.first, it.last + 1, heard, Purpose.SecondOpinion) }
             }
+            if (pass.reviewFrom < pass.start) {
+                extra = Pass(pass.reviewFrom, pass.endExclusive, heard, Purpose.Review(before))
+            }
+        }
+
+        private fun join(later: List<Token>, offset: Int, pass: Pass): Boolean {
+            val (keep, skip) = splice(later, offset, whole = pass.start <= beginning()) ?: return false
+            tokens.subList(keep, tokens.size).clear()
+            tokens.addAll(later.subList(skip, later.size))
+            return true
         }
 
         private fun splice(later: List<Token>, offset: Int, whole: Boolean): Pair<Int, Int>? {
@@ -597,8 +690,16 @@ object LiveTranscriber {
                 }
             }
         }
-        return bestResult
+        if (bestResult != null) return bestResult
+
+        // One long word heard at the same time is nearly as good, and much faster than listening again.
+        return earlier.flatMap { a -> later.filter { b -> longWordMatches(a, b) }.map { b -> a to b } }
+            .minByOrNull { (a, _) -> abs(a.startCs - target) }
+            ?.let { (a, b) -> a.end to b.end }
     }
+
+    private fun longWordMatches(a: Word, b: Word) =
+        a.letters.length >= LONG_WORD && a.letters == b.letters && abs(a.startCs - b.startCs) <= TIME_TOLERANCE_CS / 2
 
     private fun skipsWords(earlierTokens: List<Token>, laterTokens: List<Token>): Boolean {
         val several = 4

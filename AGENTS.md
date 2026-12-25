@@ -362,7 +362,7 @@ Unless the active milestone or user explicitly brings them into scope, do not im
 - Custom profiles.
 - Vocabulary management screens in the macOS and Linux clients.
 - History regeneration and version chains.
-- Partial transcripts while speaking in clients other than Linux.
+- Partial transcripts while speaking in clients other than Linux and Android.
 - Native whisper bindings.
 - Production backend bundling.
 - Model download UI.

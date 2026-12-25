@@ -48,10 +48,19 @@ class DictationControllerTest {
         var cancelled = 0
 
         override suspend fun health() = Health(emptyMap())
-        override suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult {
+        /** Set to answer as soon as the user is done, without the rest of the recording. */
+        var answersEarly = false
+        var showPreview: (String) -> Unit = {}
+
+        override suspend fun dictate(
+            audio: PcmBuffer,
+            onPreview: (String) -> Unit,
+            request: () -> DictationRequest,
+        ): DictationResult {
             attempts++
+            showPreview = onPreview
             try {
-                while (!audio.isClosed) delay(10)
+                if (answersEarly) audio.userDone.await() else while (!audio.isClosed) delay(10)
                 requests += request()
                 return answers.removeFirst()()
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -66,11 +75,15 @@ class DictationControllerTest {
     /** Hands over [spokenMs] of audio at once, then waits for the controller to stop it. */
     private class FakeCapture(var spokenMs: Long = 3_000, var peak: Int = 9_000) : AudioCapture {
         @Volatile var stopped = false
+
+        /** Keeps recording after Done until told to stop at once, like a very long tail. */
+        var endlessTail = false
         override fun record(buffer: PcmBuffer, listener: CaptureListener, control: () -> CaptureControl): Int {
             val bytes = (spokenMs * AudioFormat.BYTES_PER_SECOND / 1_000).toInt()
             buffer.append(ByteArray(bytes), bytes)
             listener.onLive()
             while (control() == CaptureControl.CONTINUE) Thread.sleep(1)
+            while (endlessTail && control() != CaptureControl.ABORT) Thread.sleep(1)
             stopped = true
             return peak
         }
@@ -117,6 +130,42 @@ class DictationControllerTest {
         assertEquals(listOf("job" to DeliveryOutcome.INSERTED), f.backend.delivered)
         assertEquals(1, f.backend.attempts)
         assertTrue(f.clipboard.isEmpty())
+    }
+
+    @Test
+    fun deliversWithoutWaitingForTheTailOfTheRecording() = dictationTest { f ->
+        f.backend.answersEarly = true
+        f.backend.answers += { result("Already there.") }
+        f.capture.endlessTail = true
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf("Already there."), f.target.inserted)
+        eventually("the microphone stops") { f.capture.stopped }
+    }
+
+    @Test
+    fun showsTheTextSoFarOnlyWhileItsDictationIsRunning() = dictationTest { f ->
+        f.backend.answers += { result("Hello there.") }
+        f.listen()
+        untilLive(f)
+        f.backend.showPreview("Hello")
+        assertEquals("Hello", f.controller.preview.value)
+        f.controller.finish()
+        assertEquals("Hello", f.controller.preview.value)
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals("", f.controller.preview.value)
+
+        f.controller.acknowledge()
+        f.listen()
+        untilLive(f)
+        val cancelled = f.backend.showPreview
+        cancelled("Never mind")
+        f.controller.cancel()
+        assertEquals("", f.controller.preview.value)
+        cancelled("Too late")
+        assertEquals("", f.controller.preview.value)
     }
 
     @Test

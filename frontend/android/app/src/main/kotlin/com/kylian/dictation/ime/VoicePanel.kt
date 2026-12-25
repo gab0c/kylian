@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.widget.ImageButton
+import android.widget.ScrollView
 import android.widget.TextView
 import com.kylian.dictation.R
 import com.kylian.dictation.api.DictationMode
@@ -45,6 +46,8 @@ class VoicePanel(context: Context, private val actions: Actions) {
     val view: View = LayoutInflater.from(context).inflate(R.layout.panel, null)
     private val waveform: WaveformView = view.findViewById(R.id.waveform)
     private val message: TextView = view.findViewById(R.id.message)
+    private val preview: TextView = view.findViewById(R.id.preview)
+    private val previewScroll: ScrollView = view.findViewById(R.id.preview_scroll)
     private val timer: TextView = view.findViewById(R.id.timer)
     private val main: ImageButton = view.findViewById(R.id.main)
     private val leave: ImageButton = view.findViewById(R.id.leave)
@@ -61,6 +64,10 @@ class VoicePanel(context: Context, private val actions: Actions) {
         view.findViewById<View>(R.id.enter).onTap(actions::onEnter)
         settings.onTap(actions::onOpenApp)
         repeatWhileHeld(view.findViewById(R.id.backspace), actions::onBackspace)
+        // The newest words are the interesting ones.
+        preview.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ ->
+            previewScroll.scrollTo(0, (bottom - previewScroll.height).coerceAtLeast(0))
+        }
         view.setOnApplyWindowInsetsListener { panel, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             panel.setPadding(bars.left, panel.paddingTop, bars.right, bars.bottom)
@@ -68,9 +75,15 @@ class VoicePanel(context: Context, private val actions: Actions) {
         }
     }
 
-    fun render(state: DictationState, context: PanelContext) {
+    fun render(state: DictationState, context: PanelContext, text: String) {
         val resources = view.resources
         message.text = messageFor(state, context)
+        // The words themselves show that Kylian is listening, but not that something needs a tap.
+        val showText = text.isNotEmpty() &&
+            (state is DictationState.Listening || (state is DictationState.Transcribing && !state.slow))
+        if (preview.text.toString() != text) preview.text = text
+        previewScroll.visibility = if (showText) View.VISIBLE else View.INVISIBLE
+        message.visibility = if (showText) View.INVISIBLE else View.VISIBLE
         settings.visibility = if (context.insideKylian) View.GONE else View.VISIBLE
 
         val unsent = state is DictationState.Failed && state.canRetry

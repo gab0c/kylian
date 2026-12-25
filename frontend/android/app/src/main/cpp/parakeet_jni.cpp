@@ -2,6 +2,7 @@
 #include <jni.h>
 
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "parakeet.h"
 
 #include <algorithm>
@@ -19,9 +20,13 @@ namespace {
 
 constexpr const char * kLogTag = "KylianParakeet";
 
+// The flag of the pass that this thread is running, if any.
+thread_local std::atomic<bool> * t_abort_flag = nullptr;
+
 // Only forward fatal errors to logcat so model internals or transcript text are never logged.
 void quiet_log_callback(enum ggml_log_level level, const char * text, void * /* user_data */) {
-    if (level == GGML_LOG_LEVEL_ERROR && text != nullptr) {
+    const bool cancelled = t_abort_flag != nullptr && t_abort_flag->load(std::memory_order_acquire);
+    if (level == GGML_LOG_LEVEL_ERROR && text != nullptr && !cancelled) {
         __android_log_print(ANDROID_LOG_ERROR, kLogTag, "%s", text);
     }
 }
@@ -79,6 +84,20 @@ void throw_runtime(JNIEnv * env, const char * message) {
 }
 
 } // namespace
+
+extern "C" enum ggml_status __real_ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
+
+// parakeet_full() looks at its abort callback only between graphs, and the encoder is one graph that
+// takes nearly all the time. Handing the callback to the CPU backend stops it within one operation.
+extern "C" enum ggml_status __wrap_ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
+    for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+        ggml_backend_t backend = ggml_backend_sched_get_backend(sched, i);
+        if (ggml_backend_is_cpu(backend)) {
+            ggml_backend_cpu_set_abort_callback(backend, t_abort_flag != nullptr ? check_abort : nullptr, t_abort_flag);
+        }
+    }
+    return __real_ggml_backend_sched_graph_compute(sched, graph);
+}
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_kylian_dictation_local_NativeParakeet_nativeInit(
@@ -224,7 +243,9 @@ Java_com_kylian_dictation_local_NativeParakeet_nativeDecode(
     params.abort_callback = check_abort;
     params.abort_callback_user_data = &engine->abort_flag;
 
+    t_abort_flag = &engine->abort_flag;
     const int rc = parakeet_full(engine->ctx, params, audio.data(), n_samples);
+    t_abort_flag = nullptr;
 
     bool aborted = false;
     {

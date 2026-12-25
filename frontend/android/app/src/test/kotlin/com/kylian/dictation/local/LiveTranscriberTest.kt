@@ -5,13 +5,19 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class LiveTranscriberTest {
     private fun ms(millis: Int) = millis * LiveTranscriber.SAMPLE_RATE / 1_000
 
@@ -134,6 +140,125 @@ class LiveTranscriberTest {
 
         assertEquals("Final answer.", job.await())
         assertEquals(1, cancelled.get())
+    }
+
+    /** Transcribes on the test's own clock, so the result does not depend on how busy the computer is. */
+    private fun TestScope.transcribing(
+        decoder: SpeechDecoder,
+        channel: Channel<ShortArray>,
+        userDone: CompletableDeferred<Unit> = CompletableDeferred(),
+        onText: (String) -> Unit = {},
+    ) = async {
+        LiveTranscriber.transcribe(decoder, channel, userDone, onText) { testScheduler.currentTime * 1_000_000 }
+    }
+
+    /** Every pass takes 300 ms, and what it hears are the bursts of sound in it. */
+    private class SlowToneDecoder(private val tones: ToneDecoder = ToneDecoder()) : SpeechDecoder by tones {
+        val passes get() = tones.passLengths.size
+        var dropped = 0
+
+        override suspend fun decode(samples: ShortArray): List<Token> {
+            val tokens = tones.decode(samples)
+            try {
+                delay(300)
+            } catch (cancelled: CancellationException) {
+                dropped++
+                throw cancelled
+            }
+            return tokens
+        }
+    }
+
+    private fun TestScope.speak(channel: Channel<ShortArray>, audio: ShortArray) = launch {
+        audio.asList().chunked(ms(40)).forEach {
+            delay(40)
+            channel.send(it.toShortArray())
+        }
+    }
+
+    @Test
+    fun dropsAPassStartedInAShortGapWhenTheUserGoesOn() = runTest {
+        val decoder = SlowToneDecoder()
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val job = transcribing(decoder, channel)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(120), tone(300, 3_000), silence(400))).join()
+        channel.close()
+        assertEquals("w2000 w3000.", job.await())
+        assertEquals(1, decoder.dropped)
+        assertEquals(2, decoder.passes)
+    }
+
+    @Test
+    fun returnsAtOnceWhenDoneIsTappedAfterThePassHasFinished() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val userDone = CompletableDeferred<Unit>()
+        val shown = mutableListOf<String>()
+        val job = transcribing(SlowToneDecoder(), channel, userDone, shown::add)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(600))).join()
+        assertEquals(listOf("w2000."), shown)
+        // The channel stays open: nothing waits for the rest of the recording.
+        val tapped = testScheduler.currentTime
+        userDone.complete(Unit)
+        assertEquals("w2000.", job.await())
+        assertEquals(tapped, testScheduler.currentTime)
+    }
+
+    /** Hears "poll" when a pass has little context, like the real engine now and then does. */
+    private fun shortSighted(calls: MutableList<Int>) = object : SpeechDecoder {
+        val slow = SlowToneDecoder()
+        override fun warmUp() {}
+        override suspend fun decode(samples: ShortArray): List<Token> {
+            calls += samples.size * 1_000 / LiveTranscriber.SAMPLE_RATE
+            val tokens = slow.decode(samples)
+            return if (calls.last() < 2_300) tokens.map { it.copy(text = it.text.replace("w9000", "poll")) } else tokens
+        }
+    }
+
+    /** Eight words with short gaps, then one the engine mishears without enough context. */
+    private fun sentence() = concat(
+        silence(400),
+        *(1..8).flatMap { listOf(tone(300, (it * 1_000).toShort()), silence(120)) }.toTypedArray(),
+        tone(300, 9_000),
+    )
+
+    @Test
+    fun checksTheLastWordsAgainWithMoreContextWhileTheUserPauses() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val userDone = CompletableDeferred<Unit>()
+        val calls = mutableListOf<Int>()
+        val shown = mutableListOf<String>()
+        val job = transcribing(shortSighted(calls), channel, userDone, shown::add)
+        speak(channel, concat(sentence(), silence(1_500))).join()
+        userDone.complete(Unit)
+        assertEquals("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 w9000.", job.await())
+        assertTrue("The quick pass comes first: $shown", shown.any { it.endsWith("w8000 poll.") })
+    }
+
+    @Test
+    fun neverMakesTheUserWaitForTheSecondCheck() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val userDone = CompletableDeferred<Unit>()
+        val shown = mutableListOf<String>()
+        val job = transcribing(shortSighted(mutableListOf()), channel, userDone, shown::add)
+        val speaker = speak(channel, concat(sentence(), silence(1_500)))
+        withTimeout(10_000) { while (shown.none { it.endsWith("w8000 poll.") }) delay(10) }
+        val tapped = testScheduler.currentTime
+        userDone.complete(Unit)
+        assertEquals("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 poll.", job.await())
+        assertEquals(tapped, testScheduler.currentTime)
+        speaker.cancel()
+    }
+
+    @Test
+    fun waitsForTheTailWhenDoneIsTappedInTheMiddleOfAWord() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val userDone = CompletableDeferred<Unit>()
+        val job = transcribing(SlowToneDecoder(), channel, userDone)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(300), tone(100, 3_000))).join()
+        userDone.complete(Unit)
+        speak(channel, tone(80, 4_000)).join()
+        channel.close()
+        assertEquals("w2000 w4000.", job.await())
     }
 
     @Test

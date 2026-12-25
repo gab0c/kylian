@@ -58,5 +58,8 @@ if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_link_options(kylian_parakeet PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 endif()
 
+# parakeet_jni.cpp hooks this to stop a pass in the middle of the encoder.
+target_link_options(kylian_parakeet PRIVATE -Wl,--wrap=ggml_backend_sched_graph_compute)
+
 # Android 15+ requires 16 KB ELF page alignment for native libraries.
 target_link_options(kylian_parakeet PRIVATE -Wl,-z,max-page-size=16384)

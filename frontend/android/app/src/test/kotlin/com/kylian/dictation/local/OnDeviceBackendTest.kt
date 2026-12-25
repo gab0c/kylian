@@ -39,9 +39,10 @@ class OnDeviceBackendTest {
             removeHistory = {},
         )
 
+        val previews = mutableListOf<String>()
         val pcm = PcmBuffer()
         val task = async {
-            backend.dictate(pcm) { DictationRequest(DictationMode.STANDARD, "default", null) }
+            backend.dictate(pcm, previews::add) { DictationRequest(DictationMode.STANDARD, "default", null) }
         }
         // Feed odd-sized chunks to verify leftover byte stitching works cleanly.
         val raw = ByteBuffer.allocate(16_000).order(ByteOrder.LITTLE_ENDIAN)
@@ -55,6 +56,8 @@ class OnDeviceBackendTest {
         val result = task.await()
         assertEquals("local-1", result.id)
         assertEquals("Hello Kylian.", result.finalText)
+        // The dictionary applies to the preview too, so words do not change when the text is inserted.
+        assertEquals("Hello Kylian.", previews.last())
         assertEquals(listOf("Hello Killian." to "Hello Kylian."), saved)
 
         backend.reportDelivery("local-1", DeliveryOutcome.INSERTED)

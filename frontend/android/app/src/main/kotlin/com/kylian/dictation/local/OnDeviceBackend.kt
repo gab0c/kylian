@@ -38,14 +38,19 @@ class OnDeviceBackend(
         return Health(mapOf("parakeet" to state, "model" to state))
     }
 
-    override suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult {
+    override suspend fun dictate(
+        audio: PcmBuffer,
+        onPreview: (String) -> Unit,
+        request: () -> DictationRequest,
+    ): DictationResult {
         if (!isCpuSupported()) {
             throw EngineException("This phone’s processor isn’t supported for on-device dictation")
         }
         if (!isReady()) throw ModelNotReadyException()
 
+        val terms = vocabularySnapshot()
         val rawText = try {
-            transcribeStreaming(audio)
+            transcribeStreaming(audio) { onPreview(VocabularyCorrector.apply(it, terms)) }
         } catch (_: NoSpeechException) {
             throw ApiException("no_speech_detected", "No speech detected")
         }
@@ -53,7 +58,6 @@ class OnDeviceBackend(
         // Preserve DictationBackend contract: read final request settings once audio is complete.
         request()
 
-        val terms = vocabularySnapshot()
         val finalText = VocabularyCorrector.apply(rawText, terms)
         val id = recordHistory(rawText, finalText)
         return DictationResult(id = id, finalText = finalText, composeFailed = false)
@@ -67,7 +71,7 @@ class OnDeviceBackend(
         removeHistory(id)
     }
 
-    private suspend fun transcribeStreaming(audio: PcmBuffer): String = coroutineScope {
+    private suspend fun transcribeStreaming(audio: PcmBuffer, onText: (String) -> Unit): String = coroutineScope {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         val reader = launch(ioDispatcher) {
             try {
@@ -120,7 +124,7 @@ class OnDeviceBackend(
             }
         }
         try {
-            LiveTranscriber.transcribe(engine, channel)
+            LiveTranscriber.transcribe(engine, channel, audio.userDone, onText)
         } finally {
             reader.cancel()
             channel.close()

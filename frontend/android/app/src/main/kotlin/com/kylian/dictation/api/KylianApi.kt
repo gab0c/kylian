@@ -36,9 +36,14 @@ interface DictationBackend {
 
     /**
      * Uploads [audio] while it is still being recorded, then returns the transcript. [request] is
-     * read once the buffer is closed, so the user can change the mode while speaking.
+     * read once the buffer is closed, so the user can change the mode while speaking. [onPreview]
+     * gets the text so far, from backends that have it before the recording ends.
      */
-    suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult
+    suspend fun dictate(
+        audio: PcmBuffer,
+        onPreview: (String) -> Unit = {},
+        request: () -> DictationRequest,
+    ): DictationResult
     suspend fun reportDelivery(id: String, outcome: DeliveryOutcome)
     suspend fun deleteHistory(id: String)
 }
@@ -111,7 +116,11 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
         }
     }
 
-    override suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult {
+    override suspend fun dictate(
+        audio: PcmBuffer,
+        onPreview: (String) -> Unit,
+        request: () -> DictationRequest,
+    ): DictationResult {
         val boundary = "kylian-${UUID.randomUUID()}"
         val body = call("POST", "/v1/dictate", TRANSCRIPTION_TIMEOUT_MS) {
             doOutput = true

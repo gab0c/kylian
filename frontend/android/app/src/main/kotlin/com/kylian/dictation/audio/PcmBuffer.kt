@@ -1,5 +1,7 @@
 package com.kylian.dictation.audio
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -13,6 +15,10 @@ class PcmBuffer {
     private var data = ByteArray(INITIAL_CAPACITY)
     private var length = 0
     private var closed = false
+    private val mutableUserDone = CompletableDeferred<Unit>()
+
+    /** Completes when the user taps Done. A short tail is still recorded after that. */
+    val userDone: Deferred<Unit> get() = mutableUserDone
 
     val size: Int get() = lock.withLock { length }
     val isClosed: Boolean get() = lock.withLock { closed }
@@ -26,6 +32,10 @@ class PcmBuffer {
         bytes.copyInto(data, length, 0, count)
         length += count
         changed.signalAll()
+    }
+
+    fun markUserDone() {
+        mutableUserDone.complete(Unit)
     }
 
     /** Marks the recording complete and releases waiting readers. */
