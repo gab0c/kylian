@@ -8,6 +8,8 @@ import com.kylian.dictation.api.DictationRequest
 import com.kylian.dictation.api.DictationResult
 import com.kylian.dictation.api.UnreachableException
 import com.kylian.dictation.audio.AudioCapture
+import com.kylian.dictation.local.EngineException
+import com.kylian.dictation.local.ModelNotReadyException
 import com.kylian.dictation.audio.CaptureControl
 import com.kylian.dictation.audio.CaptureError
 import com.kylian.dictation.audio.CaptureException
@@ -201,6 +203,12 @@ class DictationController(
         }
         val result = try {
             transcribe()
+        } catch (_: ModelNotReadyException) {
+            fail(Failure.ModelMissing, canRetry = false)
+            return
+        } catch (error: EngineException) {
+            fail(Failure.Engine(error.message), canRetry = true)
+            return
         } catch (error: ApiException) {
             if (error.code == "no_speech_detected") {
                 fail(Failure.NoSpeech, canRetry = false)

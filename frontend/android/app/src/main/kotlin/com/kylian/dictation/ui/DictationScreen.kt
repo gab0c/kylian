@@ -23,9 +23,14 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -46,6 +52,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.kylian.dictation.EngineMode
 import com.kylian.dictation.KylianApp
 import com.kylian.dictation.R
 import com.kylian.dictation.api.ApiException
@@ -54,6 +61,10 @@ import com.kylian.dictation.api.KylianApi
 import com.kylian.dictation.api.Profile
 import com.kylian.dictation.api.ServerAddress
 import com.kylian.dictation.api.UnreachableException
+import com.kylian.dictation.local.DownloadError
+import com.kylian.dictation.local.ModelDownloadState
+import com.kylian.dictation.local.NativeParakeet
+import com.kylian.dictation.local.ParakeetModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -68,19 +79,32 @@ private sealed interface ServerStatus {
 fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val settings by app.preferences.settings.collectAsState()
+    val installedModels by app.modelManager.installedIds.collectAsState()
+    val downloadState by app.modelManager.downloadState.collectAsState()
+
     var resumes by remember { mutableIntStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        app.modelManager.refreshInstalled()
+        resumes++
+    }
 
     var microphoneAllowed by remember { mutableStateOf(context.isGranted(Manifest.permission.RECORD_AUDIO)) }
     var keyboardEnabled by remember { mutableStateOf(context.isKeyboardEnabled()) }
     var status by remember { mutableStateOf<ServerStatus>(ServerStatus.Checking) }
     var profiles by remember { mutableStateOf(emptyList<Profile>()) }
     var editingServer by rememberSaveable { mutableStateOf(false) }
+    var managingModels by rememberSaveable { mutableStateOf(false) }
     var microphoneAsked by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(resumes, settings.serverUrl) {
+    val onDevice = settings.engineMode == EngineMode.ON_DEVICE
+    val cpuSupported = remember { NativeParakeet.isCpuSupported() }
+    val selectedModel = settings.localModel
+    val modelInstalled = selectedModel.id in installedModels
+
+    LaunchedEffect(resumes, settings.engineMode, settings.serverUrl) {
         microphoneAllowed = context.isGranted(Manifest.permission.RECORD_AUDIO)
         keyboardEnabled = context.isKeyboardEnabled()
+        if (settings.engineMode == EngineMode.ON_DEVICE) return@LaunchedEffect
         if (settings.serverUrl == null) {
             status = ServerStatus.NotSet
             return@LaunchedEffect
@@ -108,14 +132,42 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
         Text(
             stringResource(R.string.app_name),
             style = MaterialTheme.typography.headlineLarge,
-            modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 12.dp),
         )
-        SetupRow(
-            title = stringResource(R.string.setup_server),
-            detail = status.describe(settings.serverUrl),
-            done = (status as? ServerStatus.Connected)?.health?.canTranscribe == true,
-            onClick = { editingServer = true },
+
+        ModeSelector(
+            mode = settings.engineMode,
+            onSelect = { next ->
+                if (next != settings.engineMode) {
+                    app.preferences.update { it.copy(engineMode = next) }
+                    if (next == EngineMode.REMOTE) app.releaseOnDeviceEngine()
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         )
+
+        if (onDevice) {
+            ModelSetupRow(
+                model = selectedModel,
+                installed = modelInstalled,
+                cpuSupported = cpuSupported,
+                download = downloadState,
+                onStartDownload = { app.modelManager.startDownload(selectedModel) },
+                onCancelDownload = { app.modelManager.cancelDownload() },
+                onManage = { managingModels = true },
+                onSwitchToComputer = {
+                    app.preferences.update { it.copy(engineMode = EngineMode.REMOTE) }
+                },
+            )
+        } else {
+            SetupRow(
+                title = stringResource(R.string.setup_server),
+                detail = status.describe(settings.serverUrl),
+                done = (status as? ServerStatus.Connected)?.health?.canTranscribe == true,
+                onClick = { editingServer = true },
+            )
+        }
+
         SetupRow(
             title = stringResource(R.string.setup_microphone),
             detail = stringResource(
@@ -137,11 +189,33 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
             onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
         )
 
-        if (keyboardEnabled && microphoneAllowed) TryIt()
+        val engineReady = if (onDevice) cpuSupported && modelInstalled else true
+        if (keyboardEnabled && microphoneAllowed && engineReady) TryIt()
 
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        ProfileRow(profiles, settings.profile) { id -> app.preferences.update { it.copy(profile = id) } }
-        LanguageRow(settings.language) { code -> app.preferences.update { it.copy(language = code) } }
+
+        if (onDevice) {
+            ListItem(
+                modifier = Modifier.clickable { managingModels = true },
+                headlineContent = { Text(stringResource(R.string.model_setting)) },
+                supportingContent = { Text(stringResource(modelDescription(selectedModel))) },
+                trailingContent = {
+                    Text(
+                        selectedModel.displayName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                },
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.language)) },
+                supportingContent = { Text(stringResource(R.string.language_parakeet_auto)) },
+            )
+        } else {
+            ProfileRow(profiles, settings.profile) { id -> app.preferences.update { it.copy(profile = id) } }
+            LanguageRow(settings.language) { code -> app.preferences.update { it.copy(language = code) } }
+        }
+
         ListItem(
             headlineContent = { Text(stringResource(R.string.start_on_switch)) },
             supportingContent = { Text(stringResource(R.string.start_on_switch_detail)) },
@@ -157,6 +231,196 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
     if (editingServer) {
         ServerDialog(app, settings.serverUrl.orEmpty(), onDismiss = { editingServer = false })
     }
+    if (managingModels) {
+        ModelDialog(
+            selected = selectedModel,
+            installedIds = installedModels,
+            download = downloadState,
+            onSelect = { model ->
+                app.preferences.update { it.copy(localModelId = model.id) }
+                if (model.id !in installedModels) app.modelManager.startDownload(model)
+            },
+            onDelete = { model -> app.modelManager.deleteModel(model) },
+            onCancelDownload = { app.modelManager.cancelDownload() },
+            onDismiss = { managingModels = false },
+        )
+    }
+}
+
+@Composable
+private fun ModeSelector(mode: EngineMode, onSelect: (EngineMode) -> Unit, modifier: Modifier = Modifier) {
+    val options = listOf(
+        EngineMode.ON_DEVICE to stringResource(R.string.mode_on_device),
+        EngineMode.REMOTE to stringResource(R.string.mode_computer),
+    )
+    SingleChoiceSegmentedButtonRow(modifier) {
+        options.forEachIndexed { index, (option, label) ->
+            SegmentedButton(
+                selected = mode == option,
+                onClick = { onSelect(option) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                label = { Text(label) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelSetupRow(
+    model: ParakeetModel,
+    installed: Boolean,
+    cpuSupported: Boolean,
+    download: ModelDownloadState,
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onManage: () -> Unit,
+    onSwitchToComputer: () -> Unit,
+) {
+    val downloadingThis = download is ModelDownloadState.Downloading && download.modelId == model.id
+    val verifyingThis = download is ModelDownloadState.Verifying && download.modelId == model.id
+    val failedThis = (download as? ModelDownloadState.Failed)?.takeIf { it.modelId == model.id }
+
+    val detail = when {
+        !cpuSupported -> stringResource(R.string.setup_model_unsupported)
+        downloadingThis -> {
+            val pct = if (download.totalBytes > 0) ((download.downloadedBytes * 100) / download.totalBytes).toInt().coerceIn(0, 100) else 0
+            val doneMb = download.downloadedBytes / 1_000_000L
+            stringResource(R.string.setup_model_downloading, model.displayName, pct, doneMb, model.sizeMb)
+        }
+        verifyingThis -> stringResource(R.string.setup_model_verifying, model.displayName)
+        failedThis != null -> when (failedThis.error) {
+            DownloadError.NO_SPACE -> stringResource(R.string.setup_model_no_space, model.sizeMb)
+            DownloadError.VERIFICATION_FAILED -> stringResource(R.string.setup_model_verify_failed)
+            DownloadError.NETWORK -> stringResource(R.string.setup_model_failed)
+        }
+        installed -> stringResource(R.string.setup_model_ready, model.displayName, model.sizeMb)
+        else -> stringResource(R.string.setup_model_needed, model.displayName, model.sizeMb)
+    }
+
+    val clickAction: () -> Unit = when {
+        !cpuSupported -> onSwitchToComputer
+        downloadingThis || verifyingThis -> ({})
+        installed -> onManage
+        else -> onStartDownload
+    }
+
+    Column {
+        ListItem(
+            modifier = Modifier.clickable(enabled = !downloadingThis && !verifyingThis, onClick = clickAction),
+            headlineContent = { Text(stringResource(R.string.setup_model)) },
+            supportingContent = {
+                Text(
+                    detail,
+                    color = if (failedThis != null || !cpuSupported) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            },
+            trailingContent = {
+                when {
+                    downloadingThis -> TextButton(onClick = onCancelDownload) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                    installed && cpuSupported -> Icon(
+                        painterResource(R.drawable.ic_check),
+                        contentDescription = stringResource(R.string.setup_done),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
+        )
+        if (downloadingThis) {
+            val progress = if (download.totalBytes > 0) (download.downloadedBytes.toFloat() / download.totalBytes).coerceIn(0f, 1f) else 0f
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        } else if (verifyingThis) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelDialog(
+    selected: ParakeetModel,
+    installedIds: Set<String>,
+    download: ModelDownloadState,
+    onSelect: (ParakeetModel) -> Unit,
+    onDelete: (ParakeetModel) -> Unit,
+    onCancelDownload: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.model_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ParakeetModel.entries.forEach { model ->
+                    val isInstalled = model.id in installedIds
+                    val isDownloading =
+                        (download is ModelDownloadState.Downloading && download.modelId == model.id) ||
+                            (download is ModelDownloadState.Verifying && download.modelId == model.id)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelect(model)
+                                onDismiss()
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = model == selected,
+                            onClick = {
+                                onSelect(model)
+                                onDismiss()
+                            },
+                        )
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Text(model.displayName, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                stringResource(modelDescription(model)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                when {
+                                    isInstalled -> stringResource(R.string.model_downloaded_size, model.sizeMb)
+                                    isDownloading -> stringResource(R.string.model_downloading_short)
+                                    else -> stringResource(R.string.model_download_size, model.sizeMb)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (isInstalled) {
+                            TextButton(onClick = { onDelete(model) }) {
+                                Text(stringResource(R.string.history_delete))
+                            }
+                        } else if (isDownloading) {
+                            TextButton(onClick = onCancelDownload) {
+                                Text(stringResource(android.R.string.cancel))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.setup_done)) }
+        },
+    )
+}
+
+private fun modelDescription(model: ParakeetModel): Int = when (model) {
+    ParakeetModel.ULTRA -> R.string.model_ultra_detail
+    ParakeetModel.V3 -> R.string.model_v3_detail
 }
 
 @Composable
@@ -292,7 +556,8 @@ fun ServerDialog(app: KylianApp, initial: String, onDismiss: () -> Unit) {
         }
         try {
             KylianApi(address.url).health()
-            app.preferences.update { it.copy(serverUrl = address.url) }
+            app.preferences.update { it.copy(engineMode = EngineMode.REMOTE, serverUrl = address.url) }
+            app.releaseOnDeviceEngine()
             onDismiss()
         } catch (_: UnreachableException) {
             giveUp(R.string.server_unreachable)

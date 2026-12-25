@@ -55,8 +55,10 @@ class MainActivity : ComponentActivity() {
         val link = intent.data ?: return
         if (link.scheme != "kylian" || link.host != "connect") return
         // Android replays the last link when it restarts the app, so ignore the server already in use.
-        val current = (application as KylianApp).preferences.settings.value.serverUrl
-        offeredServer = link.getQueryParameter("server")?.takeIf { it != current }
+        val settings = (application as KylianApp).preferences.settings.value
+        offeredServer = link.getQueryParameter("server")?.takeIf {
+            settings.engineMode != com.kylian.dictation.EngineMode.REMOTE || it != settings.serverUrl
+        }
     }
 }
 

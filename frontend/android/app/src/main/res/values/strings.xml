@@ -23,10 +23,12 @@
     <string name="panel_listening_compose">Say what to write. Tap the check mark when you’re done.</string>
     <string name="panel_transcribing">Transcribing…</string>
     <string name="panel_composing">Writing…</string>
-    <string name="panel_slow">Still working. Tap to send it again.</string>
+    <string name="panel_slow">Still working. Tap to try again.</string>
     <string name="panel_inserted">Inserted</string>
     <string name="panel_copied">Copied to clipboard</string>
     <string name="panel_password">Dictation is off in password fields</string>
+    <string name="panel_no_model">Download the speech model in Kylian first</string>
+    <string name="panel_cpu_unsupported">On-device dictation isn’t supported on this processor. Tap to use a computer instead.</string>
     <string name="panel_no_server">Connect Kylian to your computer first</string>
     <string name="panel_offline">Can’t reach your computer yet. Keep talking, Kylian will try again.</string>
 
@@ -42,7 +44,28 @@
     <string name="tab_dictation">Dictation</string>
     <string name="tab_dictionary">Dictionary</string>
     <string name="tab_history">History</string>
+    <string name="mode_on_device">On this phone</string>
+    <string name="mode_computer">Your computer</string>
     <string name="setup_done">Done</string>
+
+    <string name="setup_model">Speech model</string>
+    <string name="setup_model_needed">Tap to download %1$s (%2$d MB) for offline dictation</string>
+    <string name="setup_model_downloading">Downloading %1$s… %2$d%% (%3$d / %4$d MB)</string>
+    <string name="setup_model_verifying">Verifying %1$s…</string>
+    <string name="setup_model_ready">Ready · %1$s (%2$d MB, offline)</string>
+    <string name="setup_model_failed">Download failed. Check your connection and tap to try again.</string>
+    <string name="setup_model_no_space">Not enough free space (%1$d MB needed). Free some storage and tap to retry.</string>
+    <string name="setup_model_verify_failed">Downloaded file did not match checksum. Tap to download again.</string>
+    <string name="setup_model_unsupported">This processor doesn’t support on-device Parakeet. Tap to use your computer instead.</string>
+    <string name="model_setting">Model</string>
+    <string name="model_dialog_title">Speech model</string>
+    <string name="model_ultra_detail">Recommended · handles background voices better</string>
+    <string name="model_v3_detail">Official ggml-org Parakeet TDT 0.6B v3</string>
+    <string name="model_downloaded_size">Downloaded (%1$d MB)</string>
+    <string name="model_download_size">%1$d MB download</string>
+    <string name="model_downloading_short">Downloading…</string>
+    <string name="language_parakeet_auto">Detects 25 European languages automatically</string>
+
     <string name="setup_server">Your computer</string>
     <string name="setup_server_needed">Tap to connect to the computer that runs Kylian</string>
     <string name="setup_server_checking">Connecting to %1$s…</string>
@@ -76,7 +99,8 @@
     <string name="server_unreachable">No Kylian backend answered at this address</string>
     <string name="server_local_network">Kylian needs local network access to reach this address</string>
 
-    <string name="dictionary_explanation">Names and words Kylian should spell your way. They apply from your next dictation.</string>
+    <string name="dictionary_explanation">Stored on your computer. Names and words Kylian should spell your way.</string>
+    <string name="dictionary_explanation_local">Stored on this phone. Names and words Kylian should spell your way.</string>
     <string name="dictionary_label">Word or short phrase</string>
     <string name="dictionary_add">Add</string>
     <string name="dictionary_save">Save</string>
