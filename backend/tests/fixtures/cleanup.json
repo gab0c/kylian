@@ -1,0 +1,1171 @@
+[
+  {
+    "name": "filler at the start, stutter, filler in the middle",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Um, so I I was, uh, thinking we should ship it today.",
+    "expected": "So I was thinking we should ship it today."
+  },
+  {
+    "name": "triple stutter",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "I I I think",
+    "expected": "I think"
+  },
+  {
+    "name": "stutter into a contraction",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "I I'm in in Rome.",
+    "expected": "I'm in Rome."
+  },
+  {
+    "name": "raw keeps fillers",
+    "style": "raw", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Um, I was thinking.",
+    "expected": "Um, I was thinking."
+  },
+  {
+    "name": "raw still applies the dictionary and spacing",
+    "style": "raw", "context": "Hello", "smart_spacing": true,
+    "dictionary": [{"spoken": "whisper flow", "replacement": "Wispr Flow", "case_sensitive": false}],
+    "raw": "um, whisper flow  is new line ok .",
+    "expected": " um, Wispr Flow is new line ok."
+  },
+  {
+    "name": "digits read aloud",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Call five five five one two.",
+    "expected": "Call five five five one two."
+  },
+  {
+    "name": "deliberate double no",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "No no, it's fine.",
+    "expected": "No no, it's fine."
+  },
+  {
+    "name": "dictionary and context",
+    "style": "formal", "context": "This app is", "smart_spacing": true,
+    "dictionary": [{"spoken": "whisper flow", "replacement": "Wispr Flow", "case_sensitive": false}, {"spoken": "tail scale", "replacement": "Tailscale", "case_sensitive": false}],
+    "raw": "Built like whisper flow over tail scale.",
+    "expected": " built like Wispr Flow over Tailscale."
+  },
+  {
+    "name": "dictionary capitals survive mid-sentence",
+    "style": "formal", "context": "Because", "smart_spacing": true,
+    "dictionary": [{"spoken": "tailscale", "replacement": "Tailscale", "case_sensitive": false}],
+    "raw": "Tailscale handles it.",
+    "expected": " Tailscale handles it."
+  },
+  {
+    "name": "context ends a sentence",
+    "style": "formal", "context": "First sentence.", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Ready to test.",
+    "expected": " Ready to test."
+  },
+  {
+    "name": "replacement with a dollar sign",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "c plus plus", "replacement": "$1", "case_sensitive": false}],
+    "raw": "Costs c plus plus.",
+    "expected": "Costs $1."
+  },
+  {
+    "name": "bullets",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "bullet buy milk next bullet call mom",
+    "expected": "- Buy milk\n- Call mom"
+  },
+  {
+    "name": "bullet points in very casual",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bullet point finish slides. Bullet point email Alex.",
+    "expected": "- finish slides\n- email alex"
+  },
+  {
+    "name": "bullet after a sentence",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Shopping. Bullet milk",
+    "expected": "Shopping.\n- Milk"
+  },
+  {
+    "name": "bullet as an ordinary word",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "I dodged a bullet on that deal.",
+    "expected": "I dodged a bullet on that deal."
+  },
+  {
+    "name": "bullet trains",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bullet trains are fast.",
+    "expected": "Bullet trains are fast."
+  },
+  {
+    "name": "the bullet train",
+    "style": "casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "We took the bullet train to Kyoto.",
+    "expected": "We took the bullet train to Kyoto"
+  },
+  {
+    "name": "exclamation point",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "That's awesome exclamation point.",
+    "expected": "That's awesome!"
+  },
+  {
+    "name": "question mark as its own sentence",
+    "style": "casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Are you coming. Question mark.",
+    "expected": "Are you coming?"
+  },
+  {
+    "name": "two marks in very casual",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Wait, really question mark. Let's go exclamation mark.",
+    "expected": "wait, really? let's go!"
+  },
+  {
+    "name": "casual drops the last period",
+    "style": "casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Um, yeah, I'm on my way right now.",
+    "expected": "Yeah, I'm on my way right now"
+  },
+  {
+    "name": "ellipsis survives",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hmm, maybe...",
+    "expected": "maybe..."
+  },
+  {
+    "name": "question mark survives",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Wait, are you coming?",
+    "expected": "wait, are you coming?"
+  },
+  {
+    "name": "very casual keeps case-sensitive capitals",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "whisper flow", "replacement": "Wispr Flow", "case_sensitive": false}, {"spoken": "nyc", "replacement": "NYC", "case_sensitive": true}],
+    "raw": "Testing whisper flow in nyc.",
+    "expected": "testing wispr flow in NYC"
+  },
+  {
+    "name": "only spaces",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "  ",
+    "expected": ""
+  },
+  {
+    "name": "accented first letter is left alone",
+    "style": "formal", "context": "un", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Élan vital.",
+    "expected": " Élan vital."
+  },
+  {
+    "name": "empty",
+    "style": "formal", "context": "Hello", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "",
+    "expected": ""
+  },
+  {
+    "name": "only odd whitespace",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "\u00a0\u2003\u3000\r\n\t\u0085\u000b",
+    "expected": ""
+  },
+  {
+    "name": "only fillers",
+    "style": "casual", "context": "Hello", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Um, uh um hmm",
+    "expected": ""
+  },
+  {
+    "name": "one filler with a period",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Um.",
+    "expected": "Um."
+  },
+  {
+    "name": "only a spoken line break",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "New line.",
+    "expected": ""
+  },
+  {
+    "name": "only a mark",
+    "style": "formal", "context": "Hello", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "exclamation point",
+    "expected": "!"
+  },
+  {
+    "name": "every filler",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "So um uhh uhm ermm hmmm mm-hmm mmhmm okay.",
+    "expected": "So okay."
+  },
+  {
+    "name": "fillers after a comma and before one",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "We could, um, go, uh go, or , erm, stay.",
+    "expected": "We could go, or stay."
+  },
+  {
+    "name": "filler inside words",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "The umbrella drum hums, uh-huh.",
+    "expected": "The umbrella drum hums, uh-huh."
+  },
+  {
+    "name": "filler at the end stays",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "I think um",
+    "expected": "I think um"
+  },
+  {
+    "name": "filler after each sentence",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Yes. Um, no! Uh. Hmm, maybe? Er",
+    "expected": "Yes. No! Uh. Maybe? Er"
+  },
+  {
+    "name": "shouted fillers",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "UM, WELL UH OKAY",
+    "expected": "WELL OKAY"
+  },
+  {
+    "name": "filler then accent",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "umá and um\u0301 stay, hùh too",
+    "expected": "Umá and um\u0301 stay, hùh too"
+  },
+  {
+    "name": "filler next to a joiner",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "um\u200d um ok",
+    "expected": "Um\u200d ok"
+  },
+  {
+    "name": "doubled commas",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Milk,, eggs, , bread ,um, , jam.",
+    "expected": "Milk, eggs, bread, jam."
+  },
+  {
+    "name": "stutter ignores case",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "The the THE plan",
+    "expected": "The plan"
+  },
+  {
+    "name": "stutter across a line",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "stop\nstop there",
+    "expected": "Stop there"
+  },
+  {
+    "name": "stutter with punctuation between",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "The, the plan. Plan the the.",
+    "expected": "The, the plan. Plan the."
+  },
+  {
+    "name": "stutter into straight and curly contractions",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "that that's it it’s we we’re I I’ll",
+    "expected": "That that's it’s we’re I’ll"
+  },
+  {
+    "name": "curly contraction repeated",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "I’m I’m going, don't don't go",
+    "expected": "I’m I’m going, don't go"
+  },
+  {
+    "name": "very very really really",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Very very good, really really good, bye bye, ha ha ha.",
+    "expected": "Very very good, really really good, bye bye, ha ha ha."
+  },
+  {
+    "name": "doubles that are not allowed",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "go go to to eleven eleven ten ten",
+    "expected": "Go to eleven ten"
+  },
+  {
+    "name": "accented words are not split",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "né né café café la la",
+    "expected": "Né né café café la"
+  },
+  {
+    "name": "digits are not letters",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "3 3 a1 a1 1a 1a b b",
+    "expected": "3 3 a1 a1 1a 1a b"
+  },
+  {
+    "name": "lone apostrophes",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "rock ' ' roll '' '' 'tis 'tis",
+    "expected": "Rock ' roll '' 'tis"
+  },
+  {
+    "name": "stutter next to an accent",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "n n\u0303 a a\u0301 a a",
+    "expected": "N\u0303 a\u0301 a"
+  },
+  {
+    "name": "mark before a word",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Stop exclamation point go question mark now.",
+    "expected": "Stop! Go? Now."
+  },
+  {
+    "name": "mark replaces punctuation",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Really, question mark, yes; exclamation mark: done.",
+    "expected": "Really? Yes! Done."
+  },
+  {
+    "name": "repeated marks",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Wow exclamation point exclamation point exclamation point what question mark question mark",
+    "expected": "Wow!! What?"
+  },
+  {
+    "name": "marks already typed",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "What?? No!! Yes?! a!b c?1 d!é",
+    "expected": "What? No! Yes?! A! B c? 1 d!é"
+  },
+  {
+    "name": "words around the cue",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "The question marks and exclamation points stay.",
+    "expected": "The question marks and exclamation points stay."
+  },
+  {
+    "name": "cue with wide spaces",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Why question\u00a0mark why question \n mark",
+    "expected": "Why? Why?"
+  },
+  {
+    "name": "cue spelled with a ligature is not a cue",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Why queﬆion mark",
+    "expected": "Why queﬆion mark"
+  },
+  {
+    "name": "cue with a Kelvin sign is a cue",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Why question marK",
+    "expected": "Why?"
+  },
+  {
+    "name": "space before marks",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "One , two . three ; four : five ! six ?",
+    "expected": "One, two. Three; four: five! Six?"
+  },
+  {
+    "name": "sentence starts",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "one. two! three? four\nfive - six e.g. seven\n- eight",
+    "expected": "One. Two! Three? Four\nFive - Six e.g. Seven\n- Eight"
+  },
+  {
+    "name": "sentence start with an accent",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "ok. élan. ñu. ok",
+    "expected": "Ok. élan. ñu. Ok"
+  },
+  {
+    "name": "new line and new paragraph",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Dear Alex, new line. thanks for coming, new paragraph, see you soon. New Line bye",
+    "expected": "Dear Alex\nThanks for coming\n\nSee you soon\nBye"
+  },
+  {
+    "name": "cue as part of other words",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "new lines renew line newline new paragraphs anew paragraph",
+    "expected": "New lines renew line newline new paragraphs anew paragraph"
+  },
+  {
+    "name": "cue followed by an accent",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "new line\u0301 new liné new line_ new line2",
+    "expected": "New line\u0301 new liné new line_ new line2"
+  },
+  {
+    "name": "consecutive breaks",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "one new line new line two new paragraph new paragraph three",
+    "expected": "One\n\nTwo\n\n\n\nThree"
+  },
+  {
+    "name": "multi-line input",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "  first line  \n\n\n\tsecond line \t\n third",
+    "expected": "First line\n\n\nsecond line\nthird"
+  },
+  {
+    "name": "Windows line endings",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "first line\r\nsecond line \r\n\r\nthird",
+    "expected": "First line\nSecond line\n\nThird"
+  },
+  {
+    "name": "lone carriage return",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "first\rsecond \r third",
+    "expected": "First\rsecond \r third"
+  },
+  {
+    "name": "Unicode line separators",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "first \u2028 second\u0085third\u2029fourth",
+    "expected": "First \u2028 second\u0085third\u2029fourth"
+  },
+  {
+    "name": "tabs and double spaces",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "a \t b\t\tc  d\u00a0\u00a0e",
+    "expected": "A b c d\u00a0\u00a0e"
+  },
+  {
+    "name": "every bullet cue",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "New bullet eggs. Next bullet point milk, new bullet point: bread bullet point - jam",
+    "expected": "- Eggs\n- Milk\n- Bread\n- Jam"
+  },
+  {
+    "name": "bullets after an intro",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Shopping list: bullet point milk bullet point eggs",
+    "expected": "Shopping list\n- Milk\n- Eggs"
+  },
+  {
+    "name": "bullet cue with nothing after",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Shopping. Bullet",
+    "expected": "Shopping. Bullet"
+  },
+  {
+    "name": "bullet cue then punctuation",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bullet, milk. Bullet: eggs. Bullet - jam! Bullet. tea",
+    "expected": "- Milk.\n- Eggs.\n- Jam!\n- Tea"
+  },
+  {
+    "name": "everyday bullet phrases",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bullet points help. Bullet proof vest. Bullet  time. Bullet journal. Bullet\ttrain. BULLET BELT",
+    "expected": "Bullet points help. Bullet proof vest. Bullet time. Bullet journal. Bullet\ttrain. BULLET BELT"
+  },
+  {
+    "name": "bullet phrase needs a space",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bullet-train. Bullet,time. Bullet",
+    "expected": "- Train.\n- Time. Bullet"
+  },
+  {
+    "name": "bullet on its own line",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "list\nbullet milk\nbullet eggs\n\nbullet\n\njam",
+    "expected": "List\n- Milk\n- Eggs\n- Jam"
+  },
+  {
+    "name": "bullet phrase with accents",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bullet train\u0301. Bullet tıme. Bullet éclair",
+    "expected": "Bullet train\u0301.\n- Tıme.\n- éclair"
+  },
+  {
+    "name": "bulletin is not a bullet",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bulletin board. Bullets fly. Bullet\u0301 x",
+    "expected": "Bulletin board. Bullets fly. Bullet\u0301 x"
+  },
+  {
+    "name": "bullets drop blank lines",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bullet milk new paragraph bullet eggs new paragraph thanks",
+    "expected": "- Milk\n- Eggs\nThanks"
+  },
+  {
+    "name": "typed bullets",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "- milk\n\n-  eggs\n  - jam",
+    "expected": "- Milk\n- Eggs\n- Jam"
+  },
+  {
+    "name": "bullets fit after text",
+    "style": "formal", "context": "Buy", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "bullet milk",
+    "expected": " - Milk"
+  },
+  {
+    "name": "bullets in casual",
+    "style": "casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Bullet milk. Next bullet eggs.",
+    "expected": "- Milk\n- Eggs"
+  },
+  {
+    "name": "emoji",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "um 👍🏽 ok ok 👨\u200d👩\u200d👧 new line 🇧🇷 um, ❤\ufe0f!a",
+    "expected": "👍🏽 ok 👨\u200d👩\u200d👧\n🇧🇷 ❤\ufe0f! A"
+  },
+  {
+    "name": "emoji and context",
+    "style": "formal", "context": "Hello", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "👍 sure",
+    "expected": " 👍 sure"
+  },
+  {
+    "name": "emoji context",
+    "style": "formal", "context": "Hello 👍", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Sure",
+    "expected": " sure"
+  },
+  {
+    "name": "combining accents",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "um cafe\u0301 , um e\u0301lan . um",
+    "expected": "Cafe\u0301 e\u0301lan."
+  },
+  {
+    "name": "other scripts",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "um привет привет, new line 你好 um 你好。 question mark",
+    "expected": "привет привет\n你好 你好。?"
+  },
+  {
+    "name": "very casual with accents",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "ÉLAN São ÜBER Straße STRAẞE.",
+    "expected": "élan são über straße straße"
+  },
+  {
+    "name": "very casual Greek final sigma",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "ΟΔΟΣ. ΟΔΟΣ ΣΟΦΟΣ Σ ΑΣ' Σ1 ΑΣ1",
+    "expected": "οδος. οδος σοφος σ ας' σ1 ας1"
+  },
+  {
+    "name": "very casual Turkish capital",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "İstanbul Isı",
+    "expected": "i\u0307stanbul isı"
+  },
+  {
+    "name": "zero width space is not a space",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "\u200bum ok \u200b, um\u200b",
+    "expected": "\u200b ok \u200b, um\u200b"
+  },
+  {
+    "name": "longest phrase first",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "york", "replacement": "York", "case_sensitive": false}, {"spoken": "new york", "replacement": "New York", "case_sensitive": false}, {"spoken": "new york city", "replacement": "NYC", "case_sensitive": false}],
+    "raw": "new york city in new york, york",
+    "expected": "NYC in New York, York"
+  },
+  {
+    "name": "same length keeps the order",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "ab", "replacement": "cd", "case_sensitive": false}, {"spoken": "cd", "replacement": "ab", "case_sensitive": false}],
+    "raw": "ab cd",
+    "expected": "ab ab"
+  },
+  {
+    "name": "replacement matched by a later entry",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "big apple", "replacement": "new york", "case_sensitive": false}, {"spoken": "new york", "replacement": "NYC", "case_sensitive": false}, {"spoken": "apple", "replacement": "Apple", "case_sensitive": false}],
+    "raw": "big apple",
+    "expected": "NYC"
+  },
+  {
+    "name": "overlapping occurrences",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "ha ha", "replacement": "HA", "case_sensitive": false}],
+    "raw": "ha ha ha ha ha",
+    "expected": "HA HA ha"
+  },
+  {
+    "name": "regex metacharacters",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "a.b", "replacement": "dot", "case_sensitive": false}, {"spoken": "a+b", "replacement": "plus", "case_sensitive": false}, {"spoken": "(x)", "replacement": "paren", "case_sensitive": false}, {"spoken": "[y]", "replacement": "bracket", "case_sensitive": false}, {"spoken": "{z}", "replacement": "brace", "case_sensitive": false}, {"spoken": "|", "replacement": "pipe", "case_sensitive": false}, {"spoken": "\\d", "replacement": "slash d", "case_sensitive": false}, {"spoken": "*.*", "replacement": "all", "case_sensitive": false}],
+    "raw": "a.b a+b axb (x) [y] {z} ^ | c:\\d *.*",
+    "expected": "dot plus axb paren bracket brace ^ pipe c:slash d all"
+  },
+  {
+    "name": "template metacharacters",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "one", "replacement": "$1", "case_sensitive": false}, {"spoken": "two", "replacement": "${0}", "case_sensitive": false}, {"spoken": "three", "replacement": "\\1", "case_sensitive": false}, {"spoken": "four", "replacement": "\\$0 & \\0", "case_sensitive": false}],
+    "raw": "one two three four",
+    "expected": "$1 ${0} \\1 \\$0 & \\0"
+  },
+  {
+    "name": "whole words only",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "cat", "replacement": "Dog", "case_sensitive": false}],
+    "raw": "cat concat cats cat's cat_ cat1 (cat) cat",
+    "expected": "Dog concat cats Dog's cat_ cat1 (Dog) Dog"
+  },
+  {
+    "name": "accents make a different word",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "cafe", "replacement": "Coffee", "case_sensitive": false}],
+    "raw": "cafe café cafe\u0301 cafes",
+    "expected": "Coffee café cafe\u0301 cafes"
+  },
+  {
+    "name": "composed and decomposed accents differ",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "café", "replacement": "one", "case_sensitive": false}, {"spoken": "cafe\u0301", "replacement": "two", "case_sensitive": false}],
+    "raw": "café cafe\u0301",
+    "expected": "one two"
+  },
+  {
+    "name": "phrase starting or ending with a symbol",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "c++", "replacement": "C++", "case_sensitive": false}, {"spoken": ".net", "replacement": ".NET", "case_sensitive": false}, {"spoken": "node.js", "replacement": "Node.js", "case_sensitive": false}],
+    "raw": "I use c++ and node.js, not C++11 or .net or asp.net",
+    "expected": "I use C++ and Node.js, not C++11 or.NET or asp.NET"
+  },
+  {
+    "name": "phrase ending in a superscript",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "m²", "replacement": "square metres", "case_sensitive": false}, {"spoken": "½", "replacement": "half", "case_sensitive": false}],
+    "raw": "ten m² and m²s ½ x a½ x",
+    "expected": "Ten m² and square metress ½ x a½ x"
+  },
+  {
+    "name": "underscore is a word character",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "_x", "replacement": "under", "case_sensitive": false}, {"spoken": "x", "replacement": "ex", "case_sensitive": false}],
+    "raw": "_x x_ _x_ x",
+    "expected": "_x_ _x_ ex"
+  },
+  {
+    "name": "case-insensitive accents",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "école", "replacement": "Ecole", "case_sensitive": false}],
+    "raw": "ÉCOLE École école",
+    "expected": "Ecole Ecole Ecole"
+  },
+  {
+    "name": "case-insensitive sharp s",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "straße", "replacement": "Street", "case_sensitive": false}],
+    "raw": "strasse STRASSE straße STRAẞE",
+    "expected": "Strasse Street Street"
+  },
+  {
+    "name": "sharp s is not ss",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "strasse", "replacement": "Street", "case_sensitive": false}],
+    "raw": "strasse STRASSE straße STRAẞE",
+    "expected": "Street straße STRAẞE"
+  },
+  {
+    "name": "case-insensitive Greek",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "ΚΌΣΜΟΣ", "replacement": "world", "case_sensitive": false}],
+    "raw": "κόσμος ΚΌΣΜΟΣ κόσμοσ",
+    "expected": "world world world"
+  },
+  {
+    "name": "dotless and dotted i",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "isi", "replacement": "one", "case_sensitive": false}, {"spoken": "ısı", "replacement": "two", "case_sensitive": false}],
+    "raw": "ısı ISI isi İsi",
+    "expected": "two one İsi"
+  },
+  {
+    "name": "long s and Kelvin sign",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "so", "replacement": "thus", "case_sensitive": false}, {"spoken": "k", "replacement": "kilo", "case_sensitive": false}],
+    "raw": "ſo K k so",
+    "expected": "thus kilo kilo thus"
+  },
+  {
+    "name": "ligature is one letter",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "fine", "replacement": "good", "case_sensitive": false}],
+    "raw": "ﬁne fine",
+    "expected": "ﬁne good"
+  },
+  {
+    "name": "case-sensitive entry",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "US", "replacement": "United States", "case_sensitive": true}],
+    "raw": "us US Us",
+    "expected": "Us"
+  },
+  {
+    "name": "case-sensitive and not",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "ios", "replacement": "iOS", "case_sensitive": true}, {"spoken": "ios", "replacement": "iPhone OS", "case_sensitive": false}],
+    "raw": "ios IOS Ios",
+    "expected": "iPhone OS"
+  },
+  {
+    "name": "case-sensitive capitals in very casual",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "US", "replacement": "United States", "case_sensitive": true}, {"spoken": "us", "replacement": "U.S.", "case_sensitive": true}],
+    "raw": "The US and us.",
+    "expected": "the U.S. and U.S.."
+  },
+  {
+    "name": "dictionary phrase with a mark",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "question mark", "replacement": "?!", "case_sensitive": false}],
+    "raw": "are you there question mark",
+    "expected": "Are you there?"
+  },
+  {
+    "name": "spoken is trimmed",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "  tail scale \n", "replacement": "Tailscale", "case_sensitive": false}],
+    "raw": "tail scale rocks",
+    "expected": "Tailscale rocks"
+  },
+  {
+    "name": "blank spoken is ignored",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "", "replacement": "X", "case_sensitive": false}, {"spoken": "  ", "replacement": "Y", "case_sensitive": false}],
+    "raw": "hello there",
+    "expected": "Hello there"
+  },
+  {
+    "name": "blank replacement",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "basically", "replacement": "", "case_sensitive": false}],
+    "raw": "well basically yes , basically",
+    "expected": "Well yes,"
+  },
+  {
+    "name": "replacement with spaces and lines",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "sign off", "replacement": "  Best,\nPedro  ", "case_sensitive": false}],
+    "raw": "sign off",
+    "expected": "Best,\nPedro"
+  },
+  {
+    "name": "replacement after sentence casing",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "whisper", "replacement": "whisperX", "case_sensitive": false}],
+    "raw": "whisper is on. whisper",
+    "expected": "whisperX is on. whisperX"
+  },
+  {
+    "name": "very casual lowercases replacements",
+    "style": "very_casual", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "whisper flow", "replacement": "Wispr FLOW Ünit", "case_sensitive": false}],
+    "raw": "Whisper Flow",
+    "expected": "wispr flow ünit"
+  },
+  {
+    "name": "replaced ending period, casual",
+    "style": "casual", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "etc", "replacement": "etc.", "case_sensitive": false}],
+    "raw": "talk soon etc",
+    "expected": "Talk soon etc"
+  },
+  {
+    "name": "emoji entries",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [{"spoken": "thumbs up", "replacement": "👍", "case_sensitive": false}, {"spoken": "👍", "replacement": "ok", "case_sensitive": false}],
+    "raw": "thumbs up 👍 👍🏽",
+    "expected": "ok ok ok🏽"
+  },
+  {
+    "name": "context mid-sentence",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " hello there, my friend."
+  },
+  {
+    "name": "context ends in a space",
+    "style": "formal", "context": "And then ", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "hello there, my friend."
+  },
+  {
+    "name": "context ends in a tab",
+    "style": "formal", "context": "And then\t", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "hello there, my friend."
+  },
+  {
+    "name": "context ends in a newline",
+    "style": "formal", "context": "And then\n", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "context ends in a Windows newline",
+    "style": "formal", "context": "And then\r\n", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "context ends in newline and spaces",
+    "style": "formal", "context": "And then\n  ", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "context ends in a no-break space",
+    "style": "formal", "context": "And then\u00a0", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "hello there, my friend."
+  },
+  {
+    "name": "context ends in a sentence and a space",
+    "style": "formal", "context": "Done. ", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "context ends in a question",
+    "style": "formal", "context": "Done?", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " Hello there, my friend."
+  },
+  {
+    "name": "context ends in a comma",
+    "style": "formal", "context": "So,", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " hello there, my friend."
+  },
+  {
+    "name": "context ends in a colon",
+    "style": "formal", "context": "Note: ", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "hello there, my friend."
+  },
+  {
+    "name": "context ends in an open bracket",
+    "style": "formal", "context": "Then (", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "context ends in an open square bracket",
+    "style": "formal", "context": "Then [", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "context ends in an open brace",
+    "style": "formal", "context": "Then {", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "context ends in a dash",
+    "style": "formal", "context": "Then —", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " Hello there, my friend."
+  },
+  {
+    "name": "context ends in a hyphen",
+    "style": "formal", "context": "Then -", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " hello there, my friend."
+  },
+  {
+    "name": "context ends in a straight quote",
+    "style": "formal", "context": "He said \"", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "hello there, my friend."
+  },
+  {
+    "name": "context ends in a curly quote",
+    "style": "formal", "context": "He said “", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "hello there, my friend."
+  },
+  {
+    "name": "context ends in a closing quote",
+    "style": "formal", "context": "He said “hi”", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " hello there, my friend."
+  },
+  {
+    "name": "context ends in a slash",
+    "style": "formal", "context": "and/", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "hello there, my friend."
+  },
+  {
+    "name": "context ends in an ellipsis",
+    "style": "formal", "context": "And then…", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " hello there, my friend."
+  },
+  {
+    "name": "context ends in an accent",
+    "style": "formal", "context": "cafe\u0301", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " hello there, my friend."
+  },
+  {
+    "name": "context is empty",
+    "style": "formal", "context": "", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "context is only spaces",
+    "style": "formal", "context": "   ", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "no smart spacing",
+    "style": "formal", "context": "And then", "smart_spacing": false,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "hello there, my friend."
+  },
+  {
+    "name": "no smart spacing after a sentence",
+    "style": "formal", "context": "Done.", "smart_spacing": false,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": "Hello there, my friend."
+  },
+  {
+    "name": "very casual mid-sentence",
+    "style": "very_casual", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " hello there, my friend"
+  },
+  {
+    "name": "casual mid-sentence",
+    "style": "casual", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Hello there, my friend.",
+    "expected": " hello there, my friend"
+  },
+  {
+    "name": "text starting with a mark",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": ", and more",
+    "expected": " and more"
+  },
+  {
+    "name": "text starting with a closing bracket",
+    "style": "formal", "context": "(so", "smart_spacing": true,
+    "dictionary": [],
+    "raw": ") done",
+    "expected": ") done"
+  },
+  {
+    "name": "text starting with an open quote",
+    "style": "formal", "context": "He said", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "“Quoted” text",
+    "expected": " “Quoted” text"
+  },
+  {
+    "name": "I stays a capital",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "I think so",
+    "expected": " I think so"
+  },
+  {
+    "name": "straight contraction of I stays",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "I'd say so",
+    "expected": " I'd say so"
+  },
+  {
+    "name": "curly contraction of I stays",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "I’d say so",
+    "expected": " I’d say so"
+  },
+  {
+    "name": "acronym stays",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "NASA called",
+    "expected": " NASA called"
+  },
+  {
+    "name": "brand stays",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "McDonald called",
+    "expected": " McDonald called"
+  },
+  {
+    "name": "single capital letter",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "A plan",
+    "expected": " a plan"
+  },
+  {
+    "name": "capital before an accent",
+    "style": "formal", "context": "The", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Cafe\u0301 is open",
+    "expected": " cafe\u0301 is open"
+  },
+  {
+    "name": "capital before a hyphen",
+    "style": "formal", "context": "A", "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Well-known fact",
+    "expected": " well-known fact"
+  },
+  {
+    "name": "dictionary word stays only if it is the first word",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [{"spoken": "old", "replacement": "Rome", "case_sensitive": false}],
+    "raw": "Rome is old",
+    "expected": " Rome is Rome"
+  },
+  {
+    "name": "dictionary capitals that only look the same",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [{"spoken": "old", "replacement": "K", "case_sensitive": false}],
+    "raw": "K is old",
+    "expected": " k is K"
+  },
+  {
+    "name": "dictionary capitals after the first word",
+    "style": "formal", "context": "And then", "smart_spacing": true,
+    "dictionary": [{"spoken": "flow", "replacement": "Hello World", "case_sensitive": false}],
+    "raw": "Hello flow",
+    "expected": " Hello Hello World"
+  }
+]

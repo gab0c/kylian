@@ -3,9 +3,10 @@
 ## LocalWhisper
 
 `frontend/ios/` is a fork of [LocalWhisper](https://github.com/barronlroth/localwhisper)
-at commit `897cde3d49e3c32f8a8070be070d3df0b9fde7a5`. `backend/src/cleanup.rs` is
-ported from its `server/postprocess.py`, and `/v1/transcribe` and `/v1/stream`
-follow its wire format.
+at commit `897cde3d49e3c32f8a8070be070d3df0b9fde7a5`. `backend/src/cleanup.rs` and
+`frontend/ios/Shared/TranscriptCleanup.swift` are ported from its
+`server/postprocess.py`, and `/v1/transcribe` and `/v1/stream` follow its wire
+format.
 
     MIT License
 

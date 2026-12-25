@@ -70,6 +70,8 @@ targets:
     platform: iOS
     sources:
       - path: Tests
+      - path: ../../backend/tests/fixtures/cleanup.json
+        buildPhase: resources
     dependencies:
       - target: Kylian
     settings:

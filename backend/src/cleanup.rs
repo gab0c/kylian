@@ -1,3 +1,5 @@
+// The iPhone does the same in `frontend/ios/Shared/TranscriptCleanup.swift`; `backend/tests/fixtures/cleanup.json` keeps the two equal.
+
 //! Deterministic transcript cleanup: fillers, stutters, spoken punctuation,
 //! bullets, the personal dictionary, and fitting text to what precedes it.
 //!
