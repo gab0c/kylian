@@ -36,6 +36,8 @@
     <string name="failure_microphone">The microphone is busy or unavailable</string>
     <string name="failure_muted">The microphone is off. Check the microphone toggle in Quick Settings.</string>
     <string name="failure_no_speech">Didn’t hear any speech</string>
+    <string name="failure_no_model">Your recording is kept. Tap to download the speech model first.</string>
+    <string name="failure_kept">Your recording is kept. Tap to try again.</string>
     <string name="failure_unreachable">Can’t reach your computer. Your recording is kept. Tap to try again.</string>
     <string name="failure_compose">The AI couldn’t finish. Your recording is kept. Tap to try again.</string>
     <string name="failure_server">%1$s. Tap to try again.</string>

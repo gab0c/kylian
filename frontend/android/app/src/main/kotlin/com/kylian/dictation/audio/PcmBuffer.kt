@@ -17,7 +17,10 @@ class PcmBuffer {
     private var closed = false
     private val mutableUserDone = CompletableDeferred<Int>()
 
-    /** Completes with the samples recorded so far when the user taps Done. A short tail still follows. */
+    /**
+     * Completes when the user taps Done, with the number of samples that were spoken by then. That
+     * includes the slice the microphone is still filling. A short tail follows.
+     */
     val userDone: Deferred<Int> get() = mutableUserDone
 
     val size: Int get() = lock.withLock { length }
@@ -35,7 +38,7 @@ class PcmBuffer {
     }
 
     fun markUserDone() {
-        mutableUserDone.complete(size / AudioFormat.BYTES_PER_SAMPLE)
+        mutableUserDone.complete((size + AudioFormat.SLICE_BYTES) / AudioFormat.BYTES_PER_SAMPLE)
     }
 
     /** Marks the recording complete and releases waiting readers. */

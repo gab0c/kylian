@@ -66,6 +66,7 @@ object LiveTranscriber {
     private const val TIME_TOLERANCE_CS = 40
     private const val LONG_WORD = 4
     private const val NEARBY_CS = 50
+    private const val REPEAT_CS = 200
     private const val LONG_SILENCE_CS = 300
     private const val MAX_RETRIES = 2
     private const val MAX_REPEAT_CS = 2_000
@@ -229,6 +230,7 @@ object LiveTranscriber {
             private set
         private var extra: Pass? = null
         private var retries: Int = 0
+        private var heardAllAgain = false
 
         fun copySamples(start: Int, endExclusive: Int): ShortArray {
             val s = start.coerceIn(0, sampleCount)
@@ -361,6 +363,12 @@ object LiveTranscriber {
 
         fun lastPass(): Pass? {
             extra?.takeIf { it.purpose == Purpose.Opening }?.let { return it }
+            if (tokens.isEmpty() && heard > 0 && !heardAllAgain) {
+                // There was sound, but the engine found no words in it. Another cut often brings them back,
+                // and otherwise the whole recording would be lost.
+                heardAllAgain = true
+                return Pass(0, sampleCount, sampleCount, Purpose.NewSpeech(null))
+            }
             if (heard > 0 && !speechAfter(heard)) return null
             val speech = unheardSpeech(heard)
             if (speech != null) return buildPass(speech.first, speech.second, early = false, QUICK)
@@ -698,8 +706,9 @@ object LiveTranscriber {
 
         // One long word heard at the same time is nearly as good, and much faster than listening again.
         // A word that was said twice could match either time, and joining at the wrong one would drop it.
+        fun List<Word>.only(word: Word) = count { it.letters == word.letters && abs(it.startCs - word.startCs) <= REPEAT_CS } == 1
         return earlier.flatMap { a -> later.filter { b -> longWordMatches(a, b) }.map { b -> a to b } }
-            .let { pairs -> pairs.filter { (a, b) -> pairs.count { it.first === a || it.second === b } == 1 } }
+            .filter { (a, b) -> earlier.only(a) && later.only(b) }
             .minByOrNull { (a, _) -> abs(a.startCs - target) }
             ?.let { (a, b) -> a.end to b.end }
     }
@@ -707,11 +716,37 @@ object LiveTranscriber {
     private fun longWordMatches(a: Word, b: Word) =
         a.letters.length >= LONG_WORD && a.letters == b.letters && abs(a.startCs - b.startCs) <= TIME_TOLERANCE_CS / 2
 
-    private fun hasEveryWordOf(expected: List<Token>, actual: List<Token>): Boolean {
-        val words = words(actual).toMutableList()
-        return words(expected).all { word ->
-            val match = words.firstOrNull { abs(it.startCs - word.startCs) <= NEARBY_CS } ?: return false
-            words.remove(match)
+    /**
+     * Whether [actual] still has everything in [expected]. Between words that both have, others may differ
+     * as long as there are no fewer of them, or the same letters are only split differently.
+     */
+    internal fun hasEveryWordOf(expected: List<Token>, actual: List<Token>): Boolean {
+        var old = words(expected).map(Word::letters)
+        var new = words(actual).map(Word::letters)
+        val same = old.zip(new).takeWhile { (a, b) -> a == b }.size
+        old = old.drop(same)
+        new = new.drop(same)
+
+        // The longest common subsequence of what is left, which is only the last few words.
+        val common = Array(old.size + 1) { IntArray(new.size + 1) }
+        for (i in old.indices.reversed()) for (j in new.indices.reversed()) {
+            common[i][j] = if (old[i] == new[j]) common[i + 1][j + 1] + 1 else max(common[i + 1][j], common[i][j + 1])
+        }
+        var i = 0
+        var j = 0
+        while (true) {
+            val fromOld = i
+            val fromNew = j
+            while (i < old.size && j < new.size && old[i] != new[j]) {
+                if (common[i + 1][j] >= common[i][j + 1]) i++ else j++
+            }
+            val end = i == old.size || j == new.size
+            val lost = old.subList(fromOld, if (end) old.size else i)
+            val gained = new.subList(fromNew, if (end) new.size else j)
+            if (gained.size < lost.size && gained.joinToString("") != lost.joinToString("")) return false
+            if (end) return true
+            i++
+            j++
         }
     }
 

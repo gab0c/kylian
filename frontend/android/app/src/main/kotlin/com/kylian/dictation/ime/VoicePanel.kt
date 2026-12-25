@@ -170,7 +170,7 @@ class VoicePanel(context: Context, private val actions: Actions) {
                     Failure.MicrophoneUnavailable -> R.string.failure_microphone
                     Failure.MicrophoneMuted -> R.string.failure_muted
                     Failure.NoSpeech -> R.string.failure_no_speech
-                    Failure.ModelMissing -> R.string.panel_no_model
+                    Failure.ModelMissing -> if (context.ready) R.string.failure_kept else R.string.failure_no_model
                     Failure.Unreachable, is Failure.Server, is Failure.Engine -> R.string.failure_unreachable
                     Failure.ComposeFailed -> R.string.failure_compose
                 }

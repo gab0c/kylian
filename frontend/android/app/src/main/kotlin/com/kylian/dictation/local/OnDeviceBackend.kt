@@ -9,7 +9,6 @@ import com.kylian.dictation.api.DictationResult
 import com.kylian.dictation.api.Health
 import com.kylian.dictation.audio.AudioFormat
 import com.kylian.dictation.audio.PcmBuffer
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -59,9 +58,7 @@ class OnDeviceBackend(
         unsaved = null
         val terms = try {
             vocabularySnapshot()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: RuntimeException) {
+        } catch (_: ApiException) {
             emptyList()
         }
         val rawText = try {
@@ -84,9 +81,7 @@ class OnDeviceBackend(
         unsaved = null
         try {
             saveHistory(delivered.rawText, delivered.finalText, outcome)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: RuntimeException) { // SQLite reports every problem this way.
+        } catch (_: ApiException) {
         }
     }
 

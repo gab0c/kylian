@@ -45,6 +45,7 @@ class DictationController(
     private val connect: () -> DictationBackend,
     private val copyToClipboard: (String) -> Unit,
 ) {
+    /** [backend] is chosen anew for every attempt: the user may have switched to this phone since the last. */
     private class Session(var backend: DictationBackend, @Volatile var request: DictationRequest) {
         /** Where the text will go. */
         var focus: Any? = null
@@ -147,7 +148,6 @@ class DictationController(
         val allowed = (now is DictationState.Failed && now.canRetry) || (now is DictationState.Transcribing && now.slow)
         if (!allowed || !current.audio.isClosed) return
         current.job?.cancel()
-        // The user may have chosen this phone instead of the computer, or the other way round, since.
         current.backend = connect()
         current.aimAt(target)
         mutableState.value = DictationState.Transcribing(current.request.mode)
@@ -221,6 +221,7 @@ class DictationController(
     private suspend fun awaitOrResend(current: Session, streamed: Deferred<DictationResult>): DictationResult = try {
         streamed.await()
     } catch (_: UnreachableException) {
+        current.backend = connect()
         send(current)
     }
 
@@ -232,7 +233,7 @@ class DictationController(
         val result = try {
             transcribe()
         } catch (_: ModelNotReadyException) {
-            fail(Failure.ModelMissing, canRetry = false)
+            fail(Failure.ModelMissing, canRetry = true)
             return
         } catch (error: EngineException) {
             fail(Failure.Engine(error.message), canRetry = true)

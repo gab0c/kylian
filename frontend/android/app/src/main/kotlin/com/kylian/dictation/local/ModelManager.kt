@@ -59,6 +59,7 @@ class ModelManager(
     private val sha256: suspend (File) -> String = ::sha256Of,
 ) {
     private val fsMutex = Mutex()
+    private val installLock = Any()
     private val mutableDownload = MutableStateFlow<ModelDownloadState>(ModelDownloadState.Idle)
     private val mutableInstalled = MutableStateFlow(scanInstalled())
 
@@ -87,13 +88,13 @@ class ModelManager(
         }
         val current = activeJob
         if (current != null && current.isActive && activeModelId == model.id) return
-        current?.cancel()
+        synchronized(installLock) { current?.cancel() }
         activeModelId = model.id
         val initialBytes = partFile(model).takeIf(File::isFile)?.length()?.coerceAtMost(model.sizeBytes) ?: 0L
         mutableDownload.value = ModelDownloadState.Downloading(model.id, initialBytes, model.sizeBytes)
         activeJob = scope.launch(ioDispatcher) {
             try {
-                fsMutex.withLock { downloadAndVerify(model) }
+                fsMutex.withLock { if (!isInstalled(model)) downloadAndVerify(model) }
                 refreshInstalled()
                 if (activeModelId == model.id) mutableDownload.value = ModelDownloadState.Idle
             } catch (cancelled: CancellationException) {
@@ -111,7 +112,7 @@ class ModelManager(
         val job = activeJob
         activeJob = null
         activeModelId = null
-        job?.cancel()
+        synchronized(installLock) { job?.cancel() }
         mutableDownload.value = ModelDownloadState.Idle
     }
 
@@ -153,13 +154,20 @@ class ModelManager(
         currentCoroutineContext().ensureActive()
         mutableDownload.value = ModelDownloadState.Verifying(model.id)
         val actualHash = sha256(part)
-        currentCoroutineContext().ensureActive()
         if (!actualHash.equals(model.sha256, ignoreCase = true) || part.length() != model.sizeBytes) {
             part.delete()
             throw DownloadFailedException(DownloadError.VERIFICATION_FAILED)
         }
 
-        val dest = fileFor(model)
+        val job = currentCoroutineContext()
+        // Either Cancel comes first and nothing is installed, or the model is there before it.
+        synchronized(installLock) {
+            job.ensureActive()
+            install(part, fileFor(model))
+        }
+    }
+
+    private fun install(part: File, dest: File) {
         if (dest.exists() && !dest.delete()) {
             throw DownloadFailedException(DownloadError.NETWORK)
         }

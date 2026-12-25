@@ -224,6 +224,39 @@ class DictationControllerTest {
     }
 
     @Test
+    fun anAutomaticResendFollowsASwitchToThePhone() = dictationTest { f ->
+        val connection = CompletableDeferred<DictationResult>()
+        f.backend.answers += { connection.await() }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("upload") { f.backend.requests.isNotEmpty() }
+        f.connected = FakeBackend().also { it.answers += { result("Stayed on the phone.") } }
+        connection.completeExceptionally(UnreachableException())
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Stayed on the phone."), f.target.inserted)
+        assertEquals(1, f.backend.attempts)
+    }
+
+    @Test
+    fun keepsTheRecordingWhileTheModelIsDownloaded() = dictationTest { f ->
+        repeat(2) { f.backend.answers += { throw UnreachableException() } }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("failure") { f.state is DictationState.Failed }
+        f.connected = FakeBackend().also {
+            it.answers += { throw ModelNotReadyException() }
+            it.answers += { result("Worth the wait.") }
+        }
+        f.controller.retry()
+        eventually("model missing") { f.state == DictationState.Failed(Failure.ModelMissing, canRetry = true) }
+        f.controller.retry()
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Worth the wait."), f.target.inserted)
+    }
+
+    @Test
     fun offersAResendWhenAnAnswerNeverComes() = dictationTest { f ->
         f.backend.answers += { awaitCancellation() }
         f.backend.answers += { result("Second try.") }
@@ -367,7 +400,8 @@ class DictationControllerTest {
         f.listen()
         untilLive(f)
         f.controller.finish()
-        eventually("model missing") { f.state == DictationState.Failed(Failure.ModelMissing, canRetry = false) }
+        eventually("model missing") { f.state == DictationState.Failed(Failure.ModelMissing, canRetry = true) }
+        f.controller.cancel()
 
         f.backend.answers += { throw EngineException("Couldn’t load the speech model") }
         f.listen()

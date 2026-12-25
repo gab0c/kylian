@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -293,6 +294,41 @@ class LiveTranscriberTest {
         val earlier = listOf(word("turn", 60), word("right", 100), word("right", 116))
         assertEquals(null, LiveTranscriber.joint(earlier, listOf(word("right", 116), word("now", 150))))
         assertEquals(1 to 1, LiveTranscriber.joint(earlier, listOf(word("turn", 60), word("left", 100))))
+        // The times of a word can drift, so the second "right" may look like the first.
+        val apart = listOf(word("turn", 60), word("right", 100), word("right", 139))
+        assertEquals(null, LiveTranscriber.joint(apart, listOf(word("right", 117), word("now", 150))))
+    }
+
+    @Test
+    fun aCorrectionMayChangeWordsButNotDropThem() {
+        fun words(text: String) = text.split(' ').mapIndexed { i, word -> Token(" $word", i * 20, i * 20 + 14, 0.95f) }
+        fun keeps(old: String, new: String) = LiveTranscriber.hasEveryWordOf(words(old), words(new))
+        assertTrue(keeps("look at the poll request", "look at the pull request"))
+        assertTrue(keeps("see you to morrow", "see you tomorrow"))
+        assertTrue(keeps("pan y leche", "huevos pan y leche"))
+        assertTrue(keeps("same words", "same words"))
+        assertFalse(keeps("please say yes", "well please say"))
+        assertFalse(keeps("right right now", "right now"))
+        assertFalse(keeps("see you tomorrow morning", "see you"))
+        assertFalse(keeps("one two three four", "one four"))
+    }
+
+    @Test
+    fun listensOnceMoreBeforeGivingUpOnARecordingWithSound() = runTest {
+        val slow = SlowToneDecoder()
+        val decoder = object : SpeechDecoder by slow {
+            override suspend fun decode(samples: ShortArray): List<Token> {
+                val tokens = slow.decode(samples)
+                return if (slow.passes == 1) emptyList() else tokens
+            }
+        }
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val userDone = CompletableDeferred<Int>()
+        val job = transcribing(decoder, channel, userDone)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(900))).join()
+        userDone.complete(0)
+        assertEquals("w2000.", job.await())
+        assertEquals(2, slow.passes)
     }
 
     @Test

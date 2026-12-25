@@ -131,7 +131,7 @@ class OnDeviceBackendTest {
 
     @Test
     fun fullStorageDoesNotLoseTheText() = runBlocking {
-        val backend = speaking { _, _, _ -> throw IllegalStateException("database or disk is full") }
+        val backend = speaking { _, _, _ -> throw ApiException("storage_failed", "Full") }
         val result = backend.dictate(recording()) { DictationRequest(DictationMode.STANDARD, "default", null) }
         assertEquals("Secret.", result.finalText)
         backend.reportDelivery(result.id, DeliveryOutcome.INSERTED)

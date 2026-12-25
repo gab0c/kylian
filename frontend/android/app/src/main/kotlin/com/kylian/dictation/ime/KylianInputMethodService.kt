@@ -210,7 +210,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
             is DictationState.Listening -> dictation.finish()
             is DictationState.Transcribing -> dictation.retry()
             is DictationState.Failed -> when {
-                state.failure == Failure.ModelMissing -> onOpenApp()
+                state.failure == Failure.ModelMissing && !panelContext.value.ready -> onOpenApp()
                 state.failure == Failure.MicrophonePermission &&
                     checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> onOpenApp()
                 state.canRetry -> dictation.retry()

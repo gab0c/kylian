@@ -1,6 +1,7 @@
 package com.kylian.dictation.local
 
 import android.content.ContentValues
+import android.database.SQLException
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.DeliveryOutcome
 import com.kylian.dictation.api.HistoryDetail
@@ -77,12 +78,21 @@ object VocabularyRules {
     }
 }
 
+/** Reports a full or damaged storage like any other refused request, so every screen can explain it. */
+private suspend fun <T> inStorage(dispatcher: CoroutineDispatcher, work: () -> T): T = withContext(dispatcher) {
+    try {
+        work()
+    } catch (_: SQLException) {
+        throw ApiException("storage_failed", "Couldn’t use this phone’s storage. Check that it isn’t full.")
+    }
+}
+
 class LocalVocabularyStore(
     private val db: LocalDatabase,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : VocabularyStore {
 
-    override suspend fun vocabulary(): Vocabulary = withContext(ioDispatcher) {
+    override suspend fun vocabulary(): Vocabulary = inStorage(ioDispatcher) {
         val terms = mutableListOf<VocabularyTerm>()
         db.readableDatabase.query(
             "vocabulary",
@@ -102,7 +112,7 @@ class LocalVocabularyStore(
 
     suspend fun snapshot(): List<String> = vocabulary().terms.map(VocabularyTerm::term)
 
-    override suspend fun addTerms(text: String) = withContext(ioDispatcher) {
+    override suspend fun addTerms(text: String) = inStorage(ioDispatcher) {
         val lines = text.lines()
         val database = db.writableDatabase
         database.beginTransaction()
@@ -134,7 +144,7 @@ class LocalVocabularyStore(
         }
     }
 
-    override suspend fun changeTerm(id: String, term: String) = withContext(ioDispatcher) {
+    override suspend fun changeTerm(id: String, term: String) = inStorage(ioDispatcher) {
         val normalized = VocabularyRules.validate(term)
         val database = db.writableDatabase
         database.beginTransaction()
@@ -172,7 +182,7 @@ class LocalVocabularyStore(
         }
     }
 
-    override suspend fun deleteTerm(id: String) = withContext(ioDispatcher) {
+    override suspend fun deleteTerm(id: String) = inStorage(ioDispatcher) {
         db.writableDatabase.delete("vocabulary", "id = ?", arrayOf(id))
         Unit
     }
@@ -191,10 +201,10 @@ class LocalHistoryStore(
             put("final_text", finalText)
             put("delivery_status", outcome.wire)
         }
-        withContext(ioDispatcher) { db.writableDatabase.insertOrThrow("history", null, values) }
+        inStorage(ioDispatcher) { db.writableDatabase.insertOrThrow("history", null, values) }
     }
 
-    override suspend fun history(limit: Int, offset: Int): HistoryPage = withContext(ioDispatcher) {
+    override suspend fun history(limit: Int, offset: Int): HistoryPage = inStorage(ioDispatcher) {
         val database = db.readableDatabase
         val total = database.rawQuery("SELECT COUNT(*) FROM history", null).use { cursor ->
             if (cursor.moveToFirst()) cursor.getLong(0) else 0L
@@ -224,7 +234,7 @@ class LocalHistoryStore(
         HistoryPage(items, total)
     }
 
-    override suspend fun historyDetail(id: String): HistoryDetail = withContext(ioDispatcher) {
+    override suspend fun historyDetail(id: String): HistoryDetail = inStorage(ioDispatcher) {
         db.readableDatabase.query(
             "history",
             arrayOf("id", "raw_text", "final_text"),
@@ -244,7 +254,7 @@ class LocalHistoryStore(
         }
     }
 
-    override suspend fun deleteHistory(id: String) = withContext(ioDispatcher) {
+    override suspend fun deleteHistory(id: String) = inStorage(ioDispatcher) {
         db.writableDatabase.delete("history", "id = ?", arrayOf(id))
         Unit
     }
