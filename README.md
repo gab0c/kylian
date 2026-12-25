@@ -4,7 +4,8 @@ Kylian is a fast, private, local-first dictation product. The repository contain
 
 - a platform-neutral Rust backend in `backend/`;
 - a native macOS client in `frontend/macos/`;
-- a Linux client for Wayland desktops in [`frontend/linux/`](frontend/linux/README.md).
+- a Linux client for Wayland desktops in [`frontend/linux/`](frontend/linux/README.md);
+- a native Android client in `frontend/android/`, described in [its own README](frontend/android/README.md).
 
 The backend normalizes audio with FFmpeg, transcribes locally with `whisper.cpp`, applies deterministic Standard Dictation profile behavior, optionally runs AI features through local Ollama, and stores structured history in SQLite. Audio is never saved. The macOS client owns recording, the global shortcut, the floating status pill, text insertion, clipboard fallback, permissions, preferences, and menu-bar behavior.
 
@@ -33,7 +34,7 @@ Explicitly deferred:
 - Profile-specific shortcuts, custom profiles, and the vocabulary management UI.
 - Native whisper bindings.
 - Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
-- Windows, mobile, and browser clients.
+- Windows, iOS, and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
 - Audio persistence.
 
@@ -483,6 +484,13 @@ macOS:
 ```bash
 swift build --package-path frontend/macos
 swift test --package-path frontend/macos
+```
+
+Android:
+
+```bash
+cd frontend/android
+./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
 If `xcode-select` points at a Command Line Tools SDK without the Swift Testing runtime, select full Xcode or prefix the test command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.

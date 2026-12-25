@@ -9,10 +9,11 @@ Kylian currently consists of:
 - A platform-neutral Rust backend in `backend/`.
 - A native macOS client in `frontend/macos/`.
 - A Linux client for Wayland desktops in `frontend/linux/`.
+- A native Android client in `frontend/android/`. It is an input method; read [`frontend/android/README.md`](frontend/android/README.md) before changing it.
 
 The backend accepts audio, transcribes it locally, optionally cleans or transforms the transcript with a local LLM, stores local history, and returns structured results. The macOS client owns recording, global shortcuts, native overlays, text insertion, permissions, and other platform-specific behavior.
 
-Future clients may target Windows, Linux, mobile platforms, and browser extensions. Preserve clean backend boundaries so those clients do not depend on macOS-specific concepts.
+Future clients may target Windows, Linux, iOS, and browser extensions. Preserve clean backend boundaries so those clients do not depend on macOS- or Android-specific concepts.
 
 ## Current milestone
 
@@ -281,6 +282,13 @@ macOS:
 ```bash
 swift build --package-path frontend/macos
 swift test --package-path frontend/macos
+```
+
+Android:
+
+```bash
+cd frontend/android
+./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
 If a Swift test target does not yet exist and the milestone changes macOS behavior, add one.

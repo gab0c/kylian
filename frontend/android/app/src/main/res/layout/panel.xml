@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/panel"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/panel_background"
+    android:orientation="vertical"
+    android:paddingTop="8dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="8dp">
+
+        <TextView
+            android:id="@+id/mode_dictation"
+            style="@style/PanelChip"
+            android:text="@string/mode_dictation" />
+
+        <TextView
+            android:id="@+id/mode_compose"
+            style="@style/PanelChip"
+            android:text="@string/mode_compose" />
+
+        <TextView
+            android:id="@+id/timer"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:fontFeatureSettings="tnum"
+            android:gravity="end"
+            android:paddingEnd="8dp"
+            android:textColor="@color/panel_text_muted"
+            android:textSize="14sp" />
+
+        <ImageButton
+            android:id="@+id/settings"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/open_settings"
+            android:src="@drawable/ic_settings"
+            android:tint="@color/panel_text_muted" />
+    </LinearLayout>
+
+    <com.kylian.dictation.ime.WaveformView
+        android:id="@+id/waveform"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/panel_waveform_height"
+        android:layout_marginHorizontal="24dp" />
+
+    <TextView
+        android:id="@+id/message"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:gravity="center"
+        android:minHeight="@dimen/panel_message_height"
+        android:paddingHorizontal="24dp"
+        android:textColor="@color/panel_text"
+        android:textSize="16sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="@dimen/panel_buttons_padding">
+
+        <ImageButton
+            android:id="@+id/leave"
+            style="@style/PanelButton" />
+
+        <ImageButton
+            android:id="@+id/backspace"
+            style="@style/PanelButton"
+            android:layout_marginStart="10dp"
+            android:contentDescription="@string/backspace"
+            android:src="@drawable/ic_backspace" />
+
+        <ImageButton
+            android:id="@+id/main"
+            android:layout_width="0dp"
+            android:layout_height="64dp"
+            android:layout_marginHorizontal="12dp"
+            android:layout_weight="1"
+            android:background="@drawable/panel_main_button"
+            android:padding="16dp"
+            android:scaleType="fitCenter"
+            android:tint="@color/panel_on_accent" />
+
+        <ImageButton
+            android:id="@+id/space"
+            style="@style/PanelButton"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="@string/space"
+            android:src="@drawable/ic_space" />
+
+        <ImageButton
+            android:id="@+id/enter"
+            style="@style/PanelButton"
+            android:contentDescription="@string/enter"
+            android:src="@drawable/ic_enter" />
+    </LinearLayout>
+</LinearLayout>
