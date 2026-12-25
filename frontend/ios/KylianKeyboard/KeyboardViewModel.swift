@@ -246,7 +246,7 @@ final class KeyboardViewModel {
                 guard self.activeRecordingToken == currentToken else { return }
                 HapticFeedback.error()
                 switch err {
-                case .serverUnreachable, .noNodeAnswered: self.serverStatus = .unreachable
+                case .serverUnreachable, .noNodeAnswered, .modelNotDownloaded: self.serverStatus = .unreachable
                 default: break
                 }
                 self.phase = .error(
@@ -523,6 +523,9 @@ final class KeyboardViewModel {
             let best = await NodeDirectory.shared.best(of: nodes, ignoringRecentChecks: true)
             guard !Task.isCancelled else { return }
             self.serverStatus = best == nil ? .unreachable : .connected
+            if let best, best.kind == .thisDevice {
+                await OnDeviceSpeech.prewarm(language: best.language)
+            }
         }
     }
 }

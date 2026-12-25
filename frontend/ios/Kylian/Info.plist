@@ -44,7 +44,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Kylian sends recorded speech to your own transcription node over Tailscale or your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Kylian uses your microphone to record speech and transcribe it on your own node.</string>
+	<string>Kylian uses your microphone to record speech and turn it into text on this iPhone or on your own computer.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>

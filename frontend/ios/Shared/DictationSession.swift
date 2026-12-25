@@ -54,7 +54,7 @@ public actor DictationSession {
         options: DictationOptions,
         useStreaming: Bool = true,
         directory: NodeDirectory = .shared,
-        transport: any NodeTransport = ParakeetClient.shared,
+        transport: any NodeTransport = NodeRouter.shared,
         checkInterval: Duration = .seconds(1.5)
     ) {
         self.nodes = nodes
@@ -208,7 +208,9 @@ public actor DictationSession {
             }
         }
         if isCancelled { throw ParakeetError.cancelled }
-        throw lastError ?? ParakeetError.noNodeAnswered(nodes.map(\.displayName))
+        if let lastError { throw lastError }
+        let computers = nodes.filter { $0.kind == .computer }
+        throw computers.isEmpty ? ParakeetError.modelNotDownloaded : .noNodeAnswered(computers.map(\.displayName))
     }
 
     /// Runs `work`, and cancels it if the node stops answering. A slow node is left alone:

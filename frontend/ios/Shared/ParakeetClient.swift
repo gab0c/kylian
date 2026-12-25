@@ -32,6 +32,19 @@ public struct TranscriptionResponse: Codable, Sendable {
     /// The node that produced this. Set by the app, not sent by the node.
     public private(set) var nodeName: String?
 
+    public init(
+        text: String, rawText: String, durationSeconds: Double,
+        inferenceMs: Double, totalMs: Double, model: String, mode: String
+    ) {
+        self.text = text
+        self.rawText = rawText
+        self.durationSeconds = durationSeconds
+        self.inferenceMs = inferenceMs
+        self.totalMs = totalMs
+        self.model = model
+        self.mode = mode
+    }
+
     func from(_ node: TranscriptionNode) -> Self {
         var copy = self
         copy.nodeName = node.displayName
@@ -53,6 +66,8 @@ public enum ParakeetError: LocalizedError, Sendable {
     case invalidURL
     case noNodes
     case noNodeAnswered([String])
+    case modelNotDownloaded
+    case onDeviceFailed(String)
     case emptyAudio
     case unauthorized
     case serverUnreachable(String)
@@ -70,6 +85,10 @@ public enum ParakeetError: LocalizedError, Sendable {
             return names.count == 1
                 ? "Can't reach \(names[0]). Check Tailscale."
                 : "None of your nodes answered. Check Tailscale."
+        case .modelNotDownloaded:
+            return "Open Kylian to download the speech model"
+        case .onDeviceFailed(let detail):
+            return "This iPhone couldn't transcribe that (\(detail))"
         case .emptyAudio:
             return "No speech detected"
         case .unauthorized:

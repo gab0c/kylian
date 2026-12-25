@@ -14,21 +14,22 @@ struct SettingsView: View {
                             NodeRow(node: node)
                         }
                         .foregroundStyle(.primary)
+                        .deleteDisabled(node.kind == .thisDevice)
                     }
                     .onMove { store.nodes.move(fromOffsets: $0, toOffset: $1) }
                     .onDelete { store.nodes.remove(atOffsets: $0) }
 
-                    Button("Add node") { isAddingNode = true }
+                    Button("Add a computer") { isAddingNode = true }
                 } header: {
                     HStack {
-                        Text("Transcription Nodes")
+                        Text("Where to Transcribe")
                         Spacer()
                         if store.nodes.count > 1 {
                             EditButton().font(.subheadline)
                         }
                     }
                 } footer: {
-                    Text("Kylian uses the first node that answers, and moves down the list if it stops. Works anywhere while Tailscale is connected.")
+                    Text("Kylian uses the first one that is ready, and moves down the list if it stops. Computers work anywhere while Tailscale is connected.")
                 }
 
                 Section("Transcription Style") {
@@ -79,7 +80,12 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .task { await NodeMonitor.shared.refresh() }
-            .sheet(item: $editedNode) { NodeEditor(node: $0) }
+            .sheet(item: $editedNode) { node in
+                switch node.kind {
+                case .computer: NodeEditor(node: node)
+                case .thisDevice: ThisDeviceEditor(node: node)
+                }
+            }
             .sheet(isPresented: $isAddingNode) { NodeEditor(node: nil) }
         }
     }

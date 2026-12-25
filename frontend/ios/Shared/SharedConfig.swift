@@ -191,7 +191,7 @@ public final class SharedStore {
 
     /// The nodes a dictation may use, most preferred first.
     public var usableNodes: [TranscriptionNode] {
-        nodes.filter { $0.isEnabled && $0.baseURL != nil }
+        nodes.filter(\.isUsable)
     }
 
     public var mode: TranscriptionMode {
@@ -336,8 +336,18 @@ public final class SharedStore {
 
     static func loadNodes(
         from defaults: UserDefaults,
-        defaultAddress: String? = AppGroup.defaultServerURL
+        defaultAddress: String? = AppGroup.defaultServerURL,
+        deviceCanTranscribe: Bool = OnDeviceSpeech.isSupported
     ) -> [TranscriptionNode] {
+        var nodes = loadSavedNodes(from: defaults, defaultAddress: defaultAddress)
+        if deviceCanTranscribe, !nodes.contains(where: { $0.kind == .thisDevice }) {
+            // First, because it is the fastest and works offline. The user can move it.
+            nodes.insert(.thisDevice, at: 0)
+        }
+        return nodes
+    }
+
+    private static func loadSavedNodes(from defaults: UserDefaults, defaultAddress: String?) -> [TranscriptionNode] {
         if let saved: [TranscriptionNode] = loadCodable(from: defaults, forKey: Keys.nodes) {
             return saved
         }

@@ -9,11 +9,17 @@ final class NodeMonitor {
     private(set) var statuses: [UUID: NodeStatus] = [:]
     private(set) var isChecking = false
 
+    private var needsAnotherCheck = false
+
     func refresh() async {
-        guard !isChecking else { return }
+        // A change made during a check still has to be looked at.
+        guard !isChecking else { return needsAnotherCheck = true }
         isChecking = true
         defer { isChecking = false }
-        statuses = await NodeDirectory.shared.refresh(SharedStore.shared.usableNodes)
+        repeat {
+            needsAnotherCheck = false
+            statuses = await NodeDirectory.shared.refresh(SharedStore.shared.usableNodes)
+        } while needsAnotherCheck
     }
 
     /// The node a dictation started now would use.
@@ -67,7 +73,7 @@ struct NodeRow: View {
     private var color: Color {
         switch status {
         case .ready: return .green
-        case .loading: return .orange
+        case .loading, .needsDownload: return .orange
         case .unreachable: return Color("AccentColor")
         case nil: return Color.secondary.opacity(0.4)
         }
@@ -75,13 +81,24 @@ struct NodeRow: View {
 
     private var detail: String {
         guard node.isEnabled else { return "Turned off" }
+        if node.kind == .thisDevice { return deviceDetail }
         guard node.baseURL != nil else { return "Needs an address" }
         switch status {
         case .ready(let health):
             let model = health.model.split(separator: "/").last.map(String.init) ?? health.model
             return "\(model) · \(Int(health.pingMs.rounded())) ms"
-        case .loading: return "Loading its model…"
+        case .loading, .needsDownload: return "Loading its model…"
         case .unreachable: return "Not answering"
+        case nil: return "Checking…"
+        }
+    }
+
+    private var deviceDetail: String {
+        switch status {
+        case .ready(let health): return "\(ThisDeviceEditor.name(of: health.model)) · works offline"
+        case .loading: return "Downloading its speech model…"
+        case .needsDownload: return "Tap to download its speech model"
+        case .unreachable(let reason): return reason
         case nil: return "Checking…"
         }
     }
@@ -132,7 +149,7 @@ struct NodeEditor: View {
                 } footer: {
                     switch result {
                     case .ready(let health): Text("Connected. Running \(health.model).")
-                    case .loading: Text("Connected, but still loading its model.")
+                    case .loading, .needsDownload: Text("Connected, but still loading its model.")
                     case .unreachable(let reason): Text(reason)
                     case nil: EmptyView()
                     }

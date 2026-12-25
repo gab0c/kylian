@@ -1,22 +1,60 @@
 import Foundation
 
-/// A computer that can transcribe. Position in the user's list is its priority.
+/// Something that can transcribe. Position in the user's list is its priority.
 public struct TranscriptionNode: Codable, Identifiable, Hashable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case computer
+        case thisDevice
+    }
+
     public var id: UUID
+    public var kind: Kind
     public var name: String
     public var address: String
     public var token: String
     public var isEnabled: Bool
+    /// The language this device listens for, or nil for the one the phone is set to.
+    /// Computers detect it themselves.
+    public var language: String?
 
-    public init(id: UUID = UUID(), name: String = "", address: String = "", token: String = "", isEnabled: Bool = true) {
+    public init(
+        id: UUID = UUID(),
+        kind: Kind = .computer,
+        name: String = "",
+        address: String = "",
+        token: String = "",
+        isEnabled: Bool = true,
+        language: String? = nil
+    ) {
         self.id = id
+        self.kind = kind
         self.name = name
         self.address = address
         self.token = token
         self.isEnabled = isEnabled
+        self.language = language
     }
 
+    /// Lists saved before the phone could transcribe have no kind.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        kind = try values.decodeIfPresent(Kind.self, forKey: .kind) ?? .computer
+        name = try values.decode(String.self, forKey: .name)
+        address = try values.decode(String.self, forKey: .address)
+        token = try values.decode(String.self, forKey: .token)
+        isEnabled = try values.decode(Bool.self, forKey: .isEnabled)
+        language = try values.decodeIfPresent(String.self, forKey: .language)
+    }
+
+    /// Fixed ID, so the app and keyboard agree on it before either has saved it.
+    public static let thisDevice = TranscriptionNode(
+        id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
+        kind: .thisDevice
+    )
+
     public var baseURL: URL? {
+        guard kind == .computer else { return nil }
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: trimmed),
@@ -27,8 +65,14 @@ public struct TranscriptionNode: Codable, Identifiable, Hashable, Sendable {
         return url
     }
 
+    /// Whether a dictation may use it.
+    public var isUsable: Bool {
+        isEnabled && (kind == .thisDevice || baseURL != nil)
+    }
+
     /// The given name, or the computer's name from its address.
     public var displayName: String {
+        if kind == .thisDevice { return "This iPhone" }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         guard let host = baseURL?.host else { return "Unnamed node" }
@@ -39,6 +83,8 @@ public struct TranscriptionNode: Codable, Identifiable, Hashable, Sendable {
 public enum NodeStatus: Sendable {
     case ready(HealthResponse)
     case loading
+    /// This device only: its speech model has not been downloaded yet.
+    case needsDownload
     case unreachable(String)
 
     public var isReady: Bool {
@@ -49,7 +95,7 @@ public enum NodeStatus: Sendable {
 
 /// Knows which nodes are up, and picks the best one.
 public actor NodeDirectory {
-    public static let shared = NodeDirectory { await ParakeetClient.shared.status(of: $0) }
+    public static let shared = NodeDirectory { await NodeRouter.shared.status(of: $0) }
 
     private struct Entry {
         let status: NodeStatus

@@ -25,7 +25,7 @@
 	<key>KYDefaultServerURL</key>
 	<string>$(DEFAULT_SERVER_URL)</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Kylian uses the microphone to record your voice and transcribe it on your own node.</string>
+	<string>Kylian uses the microphone to record your voice and turn it into text on this iPhone or on your own computer.</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>

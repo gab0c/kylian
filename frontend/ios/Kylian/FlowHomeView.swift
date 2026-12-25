@@ -99,7 +99,7 @@ struct FlowHomeView: View {
     @ViewBuilder
     private var nodesSection: some View {
         if !store.usableNodes.isEmpty {
-            Section("Nodes") {
+            Section("Where to Transcribe") {
                 ForEach(store.usableNodes) { NodeRow(node: $0) }
             }
         }
@@ -130,7 +130,7 @@ struct FlowHomeView: View {
             }
 
             setupRow(
-                title: "Transcription Node",
+                title: "Transcription",
                 subtitle: nodeSetupSubtitle,
                 done: monitor.active != nil,
                 buttonTitle: "Settings"
@@ -142,7 +142,8 @@ struct FlowHomeView: View {
 
     private var nodeSetupSubtitle: String {
         if let active = monitor.active { return "Using \(active.displayName)" }
-        if store.usableNodes.isEmpty { return "Add a computer that runs Kylian" }
+        if store.usableNodes.isEmpty { return "Turn on this iPhone or add a computer that runs Kylian" }
+        if store.usableNodes.allSatisfy({ $0.kind == .thisDevice }) { return "Download the speech model for this iPhone" }
         return "Make sure Tailscale is on and a node is running"
     }
 
