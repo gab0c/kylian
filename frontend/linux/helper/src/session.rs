@@ -1,25 +1,27 @@
 //! One dictation, from key press to inserted text.
 //!
 //! The addon sends lines:
-//! - `stop`: the key was released, transcribe the recording.
+//! - `stop`: recording ended, transcribe the audio.
 //! - `inserted`: the text reached the application.
 //! - Closing the stream cancels the dictation, whatever stage it is in.
 //!
 //! The helper answers with NUL-terminated messages:
 //! - `listening`: the microphone is recording.
+//! - `preview:…`: optional live transcript updates while speaking or finalizing.
 //! - `text:…` or `error:…`: the result. Exactly one of them is sent.
 
-use std::{future::pending, io, time::Duration};
+use std::{io, time::Duration};
 
 use thiserror::Error;
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, Lines},
+    sync::mpsc,
     time::sleep,
 };
 
 use crate::{
-    backend::{Backend, BackendError, Dictation},
-    microphone::{Microphone, MicrophoneError, Recording},
+    backend::{Backend, BackendError, Dictation, StreamOpen, StreamOutcome},
+    microphone::{Microphone, MicrophoneError, PcmBuffer, Recording},
 };
 
 /// Just under the backend's default limit of ten minutes, so that a very long
@@ -48,7 +50,7 @@ impl<R: AsyncBufRead + Unpin> Commands<R> {
         }
     }
 
-    /// Resolves with `true` when the key is released, `false` when cancelled.
+    /// Resolves with `true` when recording should stop, `false` when cancelled.
     async fn released(&mut self) -> bool {
         while !self.stopped {
             match self.next().await {
@@ -124,26 +126,79 @@ where
     // If the addon is gone, its closed stream cancels the dictation below.
     let _ = send(events, "listening").await;
 
-    let backend_problem = async {
-        match backend.check().await {
-            Ok(()) => pending().await,
-            Err(error) => error,
+    let buffer = recording.buffer();
+    let (preview_tx, mut preview_rx) = mpsc::unbounded_channel();
+    let mut stream_fut = Box::pin(drive_stream(backend, buffer, preview_tx));
+    let mut stream_active = true;
+    let recording_limit = sleep(MAX_RECORDING);
+    tokio::pin!(recording_limit);
+
+    loop {
+        tokio::select! {
+            biased;
+            released = commands.released() => {
+                if !released {
+                    return Ok(None);
+                }
+                break;
+            }
+            Some(preview) = preview_rx.recv() => {
+                let text = single_line(&preview);
+                if !text.is_empty() {
+                    let _ = send(events, &format!("preview:{text}")).await;
+                }
+            }
+            outcome = stream_fut.as_mut(), if stream_active => match outcome {
+                StreamOutcome::Done(dictation) => return Ok(Some(dictation)),
+                StreamOutcome::Rejected(error) => return Err(error.into()),
+                StreamOutcome::Dropped => {
+                    // Keep recording; we will fall back to HTTP POST /v1/dictate on stop.
+                    stream_active = false;
+                }
+            },
+            () = &mut recording_limit => break,
         }
-    };
-    tokio::select! {
-        biased;
-        released = commands.released() => if !released { return Ok(None) },
-        error = backend_problem => return Err(error.into()),
-        () = sleep(MAX_RECORDING) => {}
     }
 
     let transcription = async {
         let wav = recording.finish().await?;
+        if stream_active {
+            loop {
+                tokio::select! {
+                    outcome = stream_fut.as_mut() => match outcome {
+                        StreamOutcome::Done(dictation) => return Ok(Some(dictation)),
+                        StreamOutcome::Rejected(error) => return Err(error.into()),
+                        StreamOutcome::Dropped => break,
+                    },
+                    Some(preview) = preview_rx.recv() => {
+                        let text = single_line(&preview);
+                        if !text.is_empty() {
+                            let _ = send(events, &format!("preview:{text}")).await;
+                        }
+                    }
+                }
+            }
+        }
         Ok(Some(backend.dictate(wav).await?))
     };
     tokio::select! {
         dictation = transcription => dictation,
         () = commands.cancelled() => Ok(None),
+    }
+}
+
+async fn drive_stream(
+    backend: &Backend,
+    buffer: PcmBuffer,
+    previews: mpsc::UnboundedSender<String>,
+) -> StreamOutcome {
+    match backend.open_stream().await {
+        StreamOpen::Ready(stream) => stream.run(buffer, previews).await,
+        StreamOpen::Rejected(error) => StreamOutcome::Rejected(error),
+        StreamOpen::Unsupported | StreamOpen::Unreachable => match backend.check().await {
+            Ok(()) => StreamOutcome::Dropped,
+            Err(error) => StreamOutcome::Rejected(error),
+        },
     }
 }
 
@@ -165,11 +220,18 @@ fn single_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        future::pending,
+        sync::{Arc, Mutex},
+    };
 
     use axum::{
-        extract::{Multipart, Path, State},
+        extract::{
+            ws::{Message, WebSocket, WebSocketUpgrade},
+            Multipart, Path, State,
+        },
         http::StatusCode,
+        response::Response,
         routing::{get, post, put},
         Json, Router,
     };
@@ -187,7 +249,9 @@ mod tests {
 
     /// Never gets ready when the error is `NotReady`.
     struct FakeMicrophone(Result<(), MicrophoneError>);
-    struct FakeRecording;
+    struct FakeRecording {
+        buffer: PcmBuffer,
+    }
 
     impl Microphone for FakeMicrophone {
         type Recording = FakeRecording;
@@ -195,12 +259,21 @@ mod tests {
             if let Err(MicrophoneError::NotReady) = self.0 {
                 pending::<()>().await;
             }
-            self.0.map(|()| FakeRecording)
+            self.0.map(|()| {
+                let buffer = PcmBuffer::default();
+                buffer.push(&[1, 0, 2, 0, 3, 0, 4, 0]);
+                FakeRecording { buffer }
+            })
         }
     }
 
     impl Recording for FakeRecording {
+        fn buffer(&self) -> PcmBuffer {
+            self.buffer.clone()
+        }
+
         async fn finish(self) -> Result<Vec<u8>, MicrophoneError> {
+            self.buffer.close();
             Ok(b"fake wav".to_vec())
         }
     }
@@ -239,6 +312,82 @@ mod tests {
         let app = Router::new()
             .route("/v1/profiles", get(profiles))
             .route("/v1/dictate", post(dictate))
+            .route("/v1/history/:id/delivery", put(delivery))
+            .with_state(log.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, log)
+    }
+
+    async fn stream_ws(State(log): State<Log>, ws: WebSocketUpgrade) -> Response {
+        ws.on_upgrade(move |socket| handle_fake_stream(socket, log))
+    }
+
+    async fn handle_fake_stream(mut socket: WebSocket, log: Log) {
+        let Some(Ok(Message::Text(start))) = socket.recv().await else {
+            return;
+        };
+        let start: Value = serde_json::from_str(&start).unwrap();
+        let profile = start["profile"].as_str().unwrap_or("default").to_owned();
+        if profile == "poetry" {
+            let err = json!({
+                "type": "error",
+                "error": {"code": "invalid_profile", "message": "Invalid profile"}
+            });
+            let _ = socket.send(Message::Text(err.to_string())).await;
+            return;
+        }
+        let _ = socket
+            .send(Message::Text(
+                json!({"type": "ready", "live_preview": true}).to_string(),
+            ))
+            .await;
+        let mut bytes = 0usize;
+        while let Some(Ok(msg)) = socket.recv().await {
+            match msg {
+                Message::Binary(chunk) => {
+                    bytes += chunk.len();
+                    if profile == "drop_midstream" {
+                        return;
+                    }
+                    let partial = json!({"type": "partial", "text": "Live\npreview"});
+                    let _ = socket.send(Message::Text(partial.to_string())).await;
+                }
+                Message::Text(text) if text.contains("\"stop\"") => {
+                    log.lock()
+                        .unwrap()
+                        .push(format!("stream profile={profile} bytes={bytes}"));
+                    let final_msg = json!({
+                        "type": "final",
+                        "dictation": {
+                            "id": "99",
+                            "final_text": "Live preview final!"
+                        }
+                    });
+                    let _ = socket.send(Message::Text(final_msg.to_string())).await;
+                    return;
+                }
+                _ => return,
+            }
+        }
+    }
+
+    async fn fake_streaming_backend() -> (String, Log) {
+        let log = Log::default();
+        let profiles = || async {
+            Json(json!({
+                "profiles": [
+                    {"id": "default"},
+                    {"id": "formal"},
+                    {"id": "drop_midstream"}
+                ]
+            }))
+        };
+        let app = Router::new()
+            .route("/v1/profiles", get(profiles))
+            .route("/v1/dictate", post(dictate))
+            .route("/v1/dictate/stream", get(stream_ws))
             .route("/v1/history/:id/delivery", put(delivery))
             .with_state(log.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -289,6 +438,57 @@ mod tests {
 
     async fn local<T>(test: impl std::future::Future<Output = T>) -> T {
         tokio::task::LocalSet::new().run_until(test).await
+    }
+
+    #[tokio::test]
+    async fn streams_live_previews_and_reports_insertion() {
+        local(async {
+            let (url, log) = fake_streaming_backend().await;
+            let mut addon = Addon::start(&url, "default", FakeMicrophone(Ok(())));
+            assert_eq!(addon.hear().await, "listening");
+            assert_eq!(addon.hear().await, "preview:Live preview");
+            addon.say("stop\n").await;
+            assert_eq!(addon.hear().await, "text:Live preview final!");
+            addon.say("inserted\n").await;
+            addon.session.await.unwrap().unwrap();
+            assert_eq!(
+                *log.lock().unwrap(),
+                [
+                    "stream profile=default bytes=8",
+                    "delivery 99 {\"status\":\"inserted\"}",
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_http_when_stream_drops_mid_recording() {
+        local(async {
+            let (url, log) = fake_streaming_backend().await;
+            let mut addon = Addon::start(&url, "drop_midstream", FakeMicrophone(Ok(())));
+            assert_eq!(addon.hear().await, "listening");
+            // Give the stream time to drop before releasing.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            addon.say("stop\n").await;
+            assert_eq!(addon.hear().await, "text:Hello world é🎉");
+            addon.say("inserted\n").await;
+            addon.session.await.unwrap().unwrap();
+            assert_eq!(log.lock().unwrap().len(), 2);
+            assert!(log.lock().unwrap()[0].starts_with("dictate "));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn streaming_backend_reports_unknown_profile_immediately() {
+        local(async {
+            let (url, _) = fake_streaming_backend().await;
+            let mut addon = Addon::start(&url, "poetry", FakeMicrophone(Ok(())));
+            assert_eq!(addon.hear().await, "listening");
+            assert!(addon.hear().await.contains("\"poetry\" does not exist"));
+        })
+        .await;
     }
 
     #[tokio::test]

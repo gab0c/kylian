@@ -346,19 +346,20 @@ impl ApiError {
             ),
         }
     }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+    pub fn error_body(&self) -> (StatusCode, ErrorBody) {
         let (code, status, message) = self.code_status_message();
         let message = match self {
             Self::Vocabulary(VocabularyError::Line(line, _)) => format!("Line {line}: {message}"),
             _ => message.to_string(),
         };
-        let body = Json(ErrorEnvelope {
-            error: ErrorBody { code, message },
-        });
-        (status, body).into_response()
+        (status, ErrorBody { code, message })
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, error) = self.error_body();
+        (status, Json(ErrorEnvelope { error })).into_response()
     }
 }
 

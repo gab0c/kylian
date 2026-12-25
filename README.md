@@ -31,7 +31,7 @@ Explicitly deferred:
 
 - AI Edit Selection.
 - Profile-specific shortcuts, custom profiles, and the vocabulary management UI.
-- Showing partial text while the user is speaking, and native whisper bindings.
+- Native whisper bindings.
 - Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
 - Windows, mobile, and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
@@ -384,6 +384,18 @@ Cleanup outcomes:
 For AI Compose, a successful response has `mode: "ai_compose"`, `cleanup_status: "skipped"`, `compose_status: "applied"`, and the generated result in `final_text`. If composition fails after transcription, the response still returns HTTP 200 with an empty `final_text`, `compose_status: "failed"`, a safe `compose_error_code`, and the saved job `id`; clients must not insert the raw request.
 
 `pending` may appear in history while processing is in progress. `unknown` is reserved for ambiguous records migrated from the pre-Milestone-1 schema.
+
+### `GET /v1/dictate/stream`
+
+WebSocket endpoint for streaming 16 kHz mono signed 16-bit little-endian PCM audio while recording and receiving live partial transcripts before finalization:
+
+1. Client sends a JSON `start` message (`{"type":"start","profile":"default","client_metadata":{"name":"Kylian Linux","platform":"linux"},"sample_rate":16000,"channels":1}` — accepting the same optional fields and validation rules as `POST /v1/dictate`).
+2. Server responds with `{"type":"ready","live_preview":true}` (or `false` when running an engine without live transcription) or `{"type":"error","error":{"code":"...","message":"..."}}`.
+3. Client streams binary PCM frames while speaking. When live transcription is active (Parakeet), server sends `{"type":"partial","text":"..."}` whenever a pass updates the transcript.
+4. Client sends `{"type":"stop"}` to finalize (or `{"type":"cancel"}` / closes the socket to cancel without creating history).
+5. Server responds with `{"type":"final","dictation":{...}}` containing the same payload as `POST /v1/dictate`, or `{"type":"error",...}`.
+
+Cross-origin browser WebSocket upgrades are rejected with HTTP 403.
 
 ### `GET /v1/history`
 

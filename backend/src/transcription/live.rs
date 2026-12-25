@@ -13,7 +13,7 @@ use std::{future::Future, ops::Range, pin::Pin, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     task::JoinHandle,
     time::{timeout, Instant},
 };
@@ -87,21 +87,45 @@ pub trait SpeechDecoder: Send + Sync {
 /// A dictation in progress. Dropping it stops all work on it.
 pub struct LiveTranscription {
     audio: Option<mpsc::UnboundedSender<Vec<i16>>>,
+    previews: watch::Receiver<String>,
     task: JoinHandle<Result<String, TranscriptionError>>,
 }
 
 impl LiveTranscription {
-    /// `polish` gets the complete text once, before it is returned.
+    /// `polish` formats partial previews and the final text before they are returned.
     pub fn start(
         decoder: Arc<dyn SpeechDecoder>,
-        polish: impl FnOnce(String) -> String + Send + 'static,
+        polish: impl Fn(String) -> String + Send + Sync + 'static,
     ) -> Self {
         // Bounded by the upload limit, which is enforced before samples get here.
         let (sender, receiver) = mpsc::unbounded_channel();
+        let (preview_tx, preview_rx) = watch::channel(String::new());
         Self {
             audio: Some(sender),
-            task: tokio::spawn(async move { transcribe(decoder, receiver).await.map(polish) }),
+            previews: preview_rx,
+            task: tokio::spawn(async move {
+                let text = transcribe(decoder, receiver, |partial| {
+                    let polished = polish(partial);
+                    if !polished.is_empty() {
+                        preview_tx.send_if_modified(|current| {
+                            if *current == polished {
+                                false
+                            } else {
+                                *current = polished;
+                                true
+                            }
+                        });
+                    }
+                })
+                .await?;
+                Ok(polish(text))
+            }),
         }
+    }
+
+    /// Watches partial transcripts as passes finish while the user is still speaking.
+    pub fn previews(&self) -> watch::Receiver<String> {
+        self.previews.clone()
     }
 
     pub fn push(&self, samples: Vec<i16>) {
@@ -141,6 +165,7 @@ struct Running {
 async fn transcribe(
     decoder: Arc<dyn SpeechDecoder>,
     mut audio: mpsc::UnboundedReceiver<Vec<i16>>,
+    mut on_partial: impl FnMut(String),
 ) -> Result<String, TranscriptionError> {
     let start = |dictation: &Dictation, pass: Pass| {
         let decoder = decoder.clone();
@@ -170,6 +195,7 @@ async fn transcribe(
                 if let Some(done) = running.take() {
                     pace = done.started.elapsed().as_secs_f64() / done.pass.work();
                     dictation.accept(&done.pass, done.pass.usable(tokens)?);
+                    on_partial(dictation.text());
                 }
             }
         }
@@ -213,6 +239,7 @@ async fn transcribe(
         };
         let tokens = next.pass.usable(next.decoding.await)?;
         dictation.accept(&next.pass, tokens);
+        on_partial(dictation.text());
     }
     let text = dictation.text();
     if text.is_empty() {
@@ -1415,5 +1442,20 @@ mod tests {
         live.end_audio();
         tokio::time::sleep(super::MAX_SILENT_CONNECTION * 2).await;
         assert_eq!(live.finish().await.unwrap(), "w1 w2 w3.");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn publishes_polished_previews_before_audio_ends() {
+        let decoder = Arc::new(ToneDecoder::default());
+        let live = LiveTranscription::start(decoder, |text| text.replace("w1", "Kylian"));
+        let mut previews = live.previews();
+        live.push([quiet(400), say(1..=2), quiet(400)].concat());
+        previews.changed().await.unwrap();
+        assert_eq!(previews.borrow().as_str(), "Kylian w2.");
+
+        live.push([say(3..=4), quiet(400)].concat());
+        previews.changed().await.unwrap();
+        assert_eq!(previews.borrow().as_str(), "Kylian w2 w3 w4.");
+        assert_eq!(live.finish().await.unwrap(), "Kylian w2 w3 w4.");
     }
 }

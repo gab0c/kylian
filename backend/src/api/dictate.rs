@@ -26,12 +26,26 @@ use crate::{
 struct DictateForm {
     audio: Option<UploadedAudio>,
     live: Option<LiveTranscription>,
-    mode: Option<String>,
-    profile: Option<String>,
-    language: Option<String>,
-    rewrite: Option<bool>,
-    model: Option<String>,
-    client_metadata: Option<ClientMetadata>,
+    params: DictationParams,
+}
+
+#[derive(Default)]
+pub(crate) struct DictationParams {
+    pub mode: Option<String>,
+    pub profile: Option<String>,
+    pub language: Option<String>,
+    pub rewrite: Option<bool>,
+    pub model: Option<String>,
+    pub client_metadata: Option<ClientMetadata>,
+}
+
+pub(crate) struct ValidatedDictation {
+    pub mode: DictationMode,
+    pub profile: Profile,
+    pub language: String,
+    pub rewrite: Option<bool>,
+    pub model: Option<String>,
+    pub client_metadata: Option<ClientMetadata>,
 }
 
 pub async fn dictate(
@@ -46,16 +60,36 @@ pub async fn dictate(
         }
     })?;
     // One snapshot for the whole request, so a change applies from the next dictation.
-    let vocabulary = match &state.vocabulary {
+    let vocabulary = snapshot_vocabulary(&state).await;
+    let mut form = parse_multipart(multipart, &state, &vocabulary).await?;
+    let validated = validate_params(&state, form.params)?;
+    let upload = form.audio.take().ok_or(ApiError::MissingAudio)?;
+    let response =
+        finalize_dictation(&state, validated, upload, form.live.take(), &vocabulary).await?;
+    Ok(Json(response))
+}
+
+pub(crate) async fn snapshot_vocabulary(state: &AppState) -> Vec<String> {
+    match &state.vocabulary {
         Some(repo) => repo.snapshot().await.unwrap_or_else(|_| {
             tracing::warn!("Vocabulary read failed, continuing without hints");
             Vec::new()
         }),
         None => Vec::new(),
-    };
-    let mut form = parse_multipart(multipart, &state, &vocabulary).await?;
-    let mode = parse_mode(form.mode.as_deref())?;
-    if let Some(model) = form.model.as_mut() {
+    }
+}
+
+pub(crate) fn validate_params(
+    state: &AppState,
+    mut params: DictationParams,
+) -> Result<ValidatedDictation, ApiError> {
+    if let Some(metadata) = &params.client_metadata {
+        if !metadata.validate() {
+            return Err(ApiError::InvalidRequest);
+        }
+    }
+    let mode = parse_mode(params.mode.as_deref())?;
+    if let Some(model) = params.model.as_mut() {
         if !validate_ollama_model(model) {
             return Err(ApiError::InvalidRequest);
         }
@@ -64,31 +98,46 @@ pub async fn dictate(
     if mode == DictationMode::AiCompose {
         // Profile selection and the rewrite toggle only make sense for
         // Standard Dictation. AI Compose never uses the active profile.
-        if form.profile.is_some() || form.rewrite.is_some() {
+        if params.profile.is_some() || params.rewrite.is_some() {
             return Err(ApiError::InvalidRequest);
         }
         if !state.config.rewrite.enabled {
             return Err(ApiError::AiEngineDisabled);
         }
-    } else if form.model.is_some() {
+    } else if params.model.is_some() {
         return Err(ApiError::InvalidRequest);
     }
-    let upload = form.audio.take().ok_or(ApiError::MissingAudio)?;
     let profile = match mode {
         DictationMode::Standard => {
-            let profile_value = form.profile.as_deref().unwrap_or("default");
+            let profile_value = params.profile.as_deref().unwrap_or("default");
             Profile::parse(profile_value).map_err(|_| ApiError::InvalidProfile)?
         }
         DictationMode::AiCompose => Profile::Default,
     };
-    let language = form
+    let language = params
         .language
         .unwrap_or_else(|| state.config.transcription.default_language.clone());
     validate_language(&language).map_err(|_| ApiError::InvalidLanguage)?;
     if !state.transcription.supports_language(&language) {
         return Err(ApiError::InvalidLanguage);
     }
+    Ok(ValidatedDictation {
+        mode,
+        profile,
+        language,
+        rewrite: params.rewrite,
+        model: params.model,
+        client_metadata: params.client_metadata,
+    })
+}
 
+pub(crate) async fn finalize_dictation(
+    state: &AppState,
+    validated: ValidatedDictation,
+    upload: UploadedAudio,
+    live: Option<LiveTranscription>,
+    vocabulary: &[String],
+) -> Result<DictateResponse, ApiError> {
     let _permit = state
         .processing_permits
         .acquire()
@@ -98,7 +147,7 @@ pub async fn dictate(
     let total_start = Instant::now();
     let transcription_start = Instant::now();
     let live = async {
-        match form.live.take() {
+        match live {
             Some(live) => Ok(live.finish().await.ok()),
             None => Ok(None),
         }
@@ -110,7 +159,7 @@ pub async fn dictate(
         None => {
             state
                 .transcription
-                .transcribe(&prepared, &language, &vocabulary)
+                .transcribe(&prepared, &validated.language, vocabulary)
                 .await?
         }
     };
@@ -123,24 +172,24 @@ pub async fn dictate(
     let mut job = DictationJob {
         id,
         created_at: Utc::now(),
-        mode,
-        profile: match mode {
-            DictationMode::Standard => profile.id().to_string(),
+        mode: validated.mode,
+        profile: match validated.mode {
+            DictationMode::Standard => validated.profile.id().to_string(),
             DictationMode::AiCompose => String::new(),
         },
-        language: language.clone(),
+        language: validated.language,
         raw_text: transcript.raw_text.clone(),
-        final_text: match mode {
+        final_text: match validated.mode {
             DictationMode::Standard => transcript.raw_text,
             // AI Compose leaves the final output absent until the engine
             // returns a result. The raw request is never a fallback.
             DictationMode::AiCompose => String::new(),
         },
-        cleanup: match mode {
+        cleanup: match validated.mode {
             DictationMode::Standard => CleanupOutcome::Pending,
             DictationMode::AiCompose => CleanupOutcome::Skipped,
         },
-        compose: match mode {
+        compose: match validated.mode {
             DictationMode::Standard => None,
             DictationMode::AiCompose => Some(ComposeOutcome::Pending),
         },
@@ -150,11 +199,11 @@ pub async fn dictate(
             rewrite_ms: 0,
             total_ms: elapsed_ms(total_start),
         },
-        client_name: form
+        client_name: validated
             .client_metadata
             .as_ref()
             .and_then(|metadata| metadata.name.clone()),
-        client_platform: form
+        client_platform: validated
             .client_metadata
             .as_ref()
             .and_then(|metadata| metadata.platform.clone()),
@@ -165,10 +214,10 @@ pub async fn dictate(
     state.history.insert(&job).await?;
 
     let cleanup_start = Instant::now();
-    match mode {
+    match validated.mode {
         DictationMode::Standard => {
-            let local_text = if form.rewrite.unwrap_or(true) {
-                profile.apply_local(&job.raw_text)
+            let local_text = if validated.rewrite.unwrap_or(true) {
+                validated.profile.apply_local(&job.raw_text)
             } else {
                 job.raw_text.clone()
             };
@@ -183,7 +232,7 @@ pub async fn dictate(
         DictationMode::AiCompose => {
             match state
                 .rewrite
-                .compose_with_model(&job.raw_text, form.model.as_deref())
+                .compose_with_model(&job.raw_text, validated.model.as_deref())
                 .await
             {
                 Ok(composed) => {
@@ -203,7 +252,7 @@ pub async fn dictate(
         return Err(HistoryError::NotFound.into());
     }
 
-    Ok(Json(DictateResponse::from(job)))
+    Ok(DictateResponse::from(job))
 }
 
 fn parse_mode(value: Option<&str>) -> Result<DictationMode, ApiError> {
@@ -297,42 +346,42 @@ async fn parse_multipart(
                 });
             }
             "mode" => {
-                if form.mode.is_some() {
+                if form.params.mode.is_some() {
                     return Err(ApiError::InvalidRequest);
                 }
-                form.mode = Some(read_text_field(field).await?);
+                form.params.mode = Some(read_text_field(field).await?);
             }
             "profile" => {
-                if form.profile.is_some() {
+                if form.params.profile.is_some() {
                     return Err(ApiError::InvalidRequest);
                 }
-                form.profile = Some(read_text_field(field).await?);
+                form.params.profile = Some(read_text_field(field).await?);
             }
             "language" => {
-                if form.language.is_some() {
+                if form.params.language.is_some() {
                     return Err(ApiError::InvalidRequest);
                 }
-                form.language = Some(read_text_field(field).await?);
+                form.params.language = Some(read_text_field(field).await?);
             }
             "rewrite" => {
-                if form.rewrite.is_some() {
+                if form.params.rewrite.is_some() {
                     return Err(ApiError::InvalidRequest);
                 }
                 let value = read_text_field(field).await?;
-                form.rewrite = Some(match value.as_str() {
+                form.params.rewrite = Some(match value.as_str() {
                     "true" => true,
                     "false" => false,
                     _ => return Err(ApiError::InvalidRequest),
                 });
             }
             "model" => {
-                if form.model.is_some() {
+                if form.params.model.is_some() {
                     return Err(ApiError::InvalidRequest);
                 }
-                form.model = Some(read_text_field(field).await?);
+                form.params.model = Some(read_text_field(field).await?);
             }
             "client_metadata" => {
-                if form.client_metadata.is_some() {
+                if form.params.client_metadata.is_some() {
                     return Err(ApiError::InvalidRequest);
                 }
                 let value = read_text_field(field).await?;
@@ -341,7 +390,7 @@ async fn parse_multipart(
                 if !metadata.validate() {
                     return Err(ApiError::InvalidRequest);
                 }
-                form.client_metadata = Some(metadata);
+                form.params.client_metadata = Some(metadata);
             }
             _ => return Err(ApiError::InvalidRequest),
         }

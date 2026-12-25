@@ -2,6 +2,8 @@
 
 Hold or tap a key, speak, and the text appears at the cursor. Works on Wayland through the [Fcitx5](https://fcitx-im.org) input method, with the same code on every desktop. The clipboard is never touched.
 
+When connected to a backend running Parakeet live transcription, Kylian streams audio while you speak and shows a live preview in the cursor popup before inserting the final text. Older backends and Whisper fall back automatically to uploading at the end.
+
 | Part | Language | Job |
 | --- | --- | --- |
 | `addon/` | C++ | The key, the status popup and the insertion. Runs inside Fcitx5. |
