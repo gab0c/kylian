@@ -37,7 +37,7 @@ The backend MVP already exists. It includes:
 - whisper.cpp CLI transcription.
 - Parakeet transcription, in process through sherpa-onnx when `model_dir` is set and through `parakeet-cli` otherwise. Only `parakeet-cli` transcribes while the user is still speaking.
 - `GET /v1/dictate/stream`, the streaming form of `POST /v1/dictate`, with previews and history.
-- `POST /v1/transcribe` and `GET /v1/stream` for clients that own their history. These store nothing.
+- `POST /v1/transcribe`, `GET /v1/stream`, and `POST /v1/compose` for clients that own their history. These store nothing.
 - A personal vocabulary, with endpoints to manage it.
 - A Linux container for running a node (`Dockerfile.node`).
 - Optional Ollama rewriting.
@@ -119,6 +119,8 @@ The backend must remain platform-neutral. Do not add macOS shortcut, Accessibili
 - The order of the node list is its priority. The iOS app keeps all of a dictation's audio in memory until it has a transcript, so any node can take over.
 - "This iPhone" in that list is not a node. It is an iOS feature that uses Apple's speech model, so it may be Apple-only. It must give the same text as a node: `backend/src/cleanup.rs` and `TranscriptCleanup.swift` share the fixture `backend/tests/fixtures/cleanup.json`.
 - Reach nodes through Tailscale Serve, with the backend still bound to loopback. There are no accounts.
+- AI Compose on iOS uses the first entry in the list that can write. "This iPhone" writes with Apple's model and its own prompt, in `Composer.swift`; test changes to that prompt against the real model.
+- Apple's keyboard can't be embedded, so `KylianKeyboard/Keys` copies its layout from measurements. Compare changes with screenshots of the real one.
 - iOS records inside the keyboard with a hidden web view. Never replace that with a switch to the app, except as a fallback.
 
 ### Shared contract

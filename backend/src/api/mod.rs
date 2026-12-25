@@ -21,6 +21,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/dictate", post(dictate::dictate))
         .route("/v1/transcribe", post(node::transcribe))
         .route("/v1/stream", get(node::stream))
+        .route("/v1/compose", post(node::compose))
         .route("/v1/dictate/stream", get(dictate_stream::dictate_stream))
         .route("/v1/profiles", get(profiles::list_profiles))
         .route("/v1/history", get(history::list_history))

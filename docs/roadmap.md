@@ -8,6 +8,7 @@ Each stage should leave something worth using on its own. Sizes are relative: S,
 ## Done
 
 - Dictation inside the iOS keyboard, with no app switch.
+- An iOS keyboard for typing too, laid out like Apple's, so there is no need to switch back.
 - Nodes on Linux and macOS, reached over Tailscale.
 - An ordered node list. If one stops mid-dictation, the next takes over.
 - Mac app with dictation, AI Compose and history regeneration.
@@ -50,9 +51,10 @@ app, and stages 4 to 6 continue unchanged.
 
 **Goal:** the keyboard can write and edit, not only transcribe.
 
-- [ ] Nodes report what they can do, so AI work goes to one that has a language model. Plain
+- [x] Nodes report what they can do, so AI work goes to one that has a language model. Plain
       dictation keeps using the first node. (M)
-- [ ] AI Compose from the keyboard: "write an email saying I'm running late". (M)
+- [x] AI Compose from the keyboard: "write an email saying I'm running late". On the phone it
+      uses the language model in Apple Intelligence; on a computer, Ollama. (M)
 - [ ] Edit by voice: select text and say "make this shorter". See milestone 03. (M)
 - [ ] Custom writing styles, replacing the ones that currently change nothing. See milestone 04. (M)
 

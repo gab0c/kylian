@@ -9,6 +9,15 @@ public struct HealthResponse: Codable, Sendable {
     public let authRequired: Bool
     public let uptimeSeconds: Double
     public var pingMs: Double = 0
+    /// Absent on servers that only transcribe.
+    public var components: Components?
+
+    public struct Components: Codable, Sendable {
+        public let ollama: String?
+    }
+
+    /// Whether this node has a language model for AI Compose.
+    public var canCompose: Bool { components?.ollama == "ready" }
 
     enum CodingKeys: String, CodingKey {
         case status
@@ -18,6 +27,7 @@ public struct HealthResponse: Codable, Sendable {
         case device
         case authRequired = "auth_required"
         case uptimeSeconds = "uptime_seconds"
+        case components
     }
 }
 
@@ -223,6 +233,23 @@ public final class ParakeetClient: NodeTransport {
             throw ParakeetError.decodingFailed
         }
         return result
+    }
+
+    /// Has the node's language model write what the user asked for.
+    public func compose(_ request: String, on node: TranscriptionNode) async throws -> String {
+        struct Response: Decodable { let text: String }
+
+        // A model that isn't loaded yet can take a while to start.
+        var req = try self.request("v1/compose", on: node, timeout: 60)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(["text": request])
+        let (data, response) = try await session.data(for: req)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw ParakeetError.decodingFailed }
+        guard (200...299).contains(status) else {
+            throw ParakeetError.httpError(status, String(decoding: data, as: UTF8.self))
+        }
+        return try JSONDecoder().decode(Response.self, from: data).text
     }
 
     public func openStream(to node: TranscriptionNode, options: DictationOptions) async throws -> any NodeStream {

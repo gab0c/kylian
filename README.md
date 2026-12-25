@@ -28,6 +28,7 @@ Implemented for Standard Dictation:
 - AI Compose with typed success/failure outcomes, raw-request recovery, local regeneration, built-in Standard profile selection, and linked history versions.
 - Live transcription of a recording in progress, with previews in the Linux client.
 - Transcription on the iPhone itself, inside the keyboard, with no node or connection.
+- A full iOS keyboard with keys laid out like Apple's, and AI Compose on the phone or a computer.
 - Structured fatal errors and typed cleanup/delivery outcomes.
 - A repository-root development launcher for the backend and macOS app.
 
@@ -108,6 +109,21 @@ On iOS 26 and later, Kylian can use the speech model built into iOS. It appears 
 - It needs an iPhone 12 or later.
 
 On an iPhone 17, text arrived about 0.1 seconds after 2 to 20 seconds of speech, and the keyboard used at most 32 MB of memory.
+
+### Use the iPhone keyboard
+
+The keys follow the layout, sizes, and colors of Apple's keyboard, including accents on hold, the trackpad on the space bar, and auto-correction. Apple doesn't let other keyboards include its own, so there is no suggestion row and no swipe typing.
+
+The row above the keys has, from left to right:
+
+- **Menu**: opens Kylian's settings.
+- **Profile**: shows the active profile and switches it. While you speak, it covers the row with an equalizer and a timer.
+- **AI Compose** (sparkles): say what you want written, such as "tell Sam I'm running late".
+- **Dictate** (microphone): types what you say.
+
+Hold either round button to open the emoji. Settings → Keyboard Buttons can change each one to undo, next profile, next keyboard, or nothing.
+
+AI Compose uses the first entry in your list that can write. A computer needs [Ollama running and `[rewrite].enabled` on](#one-time-local-setup). The iPhone uses the model in Apple Intelligence, which needs iOS 26 and an iPhone 15 Pro or later with Apple Intelligence turned on, and also works when **This iPhone** is off. If nothing can write, Kylian types your words as you said them.
 
 ## Prerequisites
 
@@ -539,6 +555,18 @@ For clients that keep their own history. Neither stores anything. See [the compa
 `POST /v1/transcribe` takes a multipart `file` (16 kHz mono 16-bit WAV) with optional `mode` (`formal`, `casual`, `very_casual`, `raw`), `context`, `smart_spacing`, and a JSON `dictionary`.
 
 `GET /v1/stream` is a WebSocket. Send `{"type":"start"}` with the same options, then binary 16 kHz 16-bit PCM while recording, then `{"type":"stop"}`. The reply is a `final` event with `text`, `raw_text`, `duration_seconds`, `inference_ms`, `total_ms`, `model`, and `mode`, or an `error` event with a stable `code`. Silence gives empty `text`.
+
+### `POST /v1/compose`
+
+Writes what a request asks for, for clients that keep their own history. It stores nothing. AI Compose must be enabled in the configuration.
+
+```bash
+curl -H "Content-Type: application/json" \
+  -d '{"text":"tell Sam I am running late"}' \
+  http://127.0.0.1:8787/v1/compose
+```
+
+The reply has `text`, `model`, and `total_ms`. Requests hold up to 20,000 characters. Errors use the usual envelope, with `ai_engine_disabled` when local AI is off.
 
 ### `PUT /v1/history/:id/delivery`
 

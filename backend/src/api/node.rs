@@ -1,5 +1,5 @@
-//! Transcription for clients that own their own history, such as the iOS
-//! keyboard. Nothing sent here is stored.
+//! Transcription and AI Compose for clients that own their own history, such as
+//! the iOS keyboard. Nothing sent here is stored.
 //!
 //! The wire format matches LocalWhisper's server, so its app works too.
 
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use axum::{
     extract::{
         multipart::MultipartRejection,
+        rejection::JsonRejection,
         ws::{Message, WebSocket, WebSocketUpgrade},
         Multipart, State,
     },
@@ -28,6 +29,7 @@ const MAX_DICTIONARY_ENTRIES: usize = 500;
 const MAX_DICTIONARY_TEXT_CHARS: usize = 500;
 const MAX_FIELD_BYTES: usize = 256 * 1024;
 const MAX_CONTEXT_CHARS: usize = 1_000;
+const MAX_REQUEST_CHARS: usize = 20_000;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 /// Recording clients send audio constantly, so silence means they are gone.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -41,6 +43,19 @@ pub struct TranscribeResponse {
     pub total_ms: f64,
     pub model: String,
     pub mode: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComposeRequest {
+    text: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ComposeResponse {
+    pub text: String,
+    pub model: String,
+    pub total_ms: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,6 +146,31 @@ pub async fn transcribe(
     }
     let samples = pcm::from_wav(&wav.ok_or(ApiError::MissingAudio)?)?;
     run(&state, samples, &options, started).await.map(Json)
+}
+
+/// `POST /v1/compose`: what the user asked for in, finished text out. Clients that
+/// transcribe elsewhere, or on the device, use this for the writing alone.
+pub async fn compose(
+    State(state): State<AppState>,
+    request: Result<Json<ComposeRequest>, JsonRejection>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    let started = Instant::now();
+    let Json(request) = request.map_err(|_| ApiError::InvalidRequest)?;
+    let text = request.text.trim();
+    if text.is_empty() || text.chars().count() > MAX_REQUEST_CHARS {
+        return Err(ApiError::InvalidRequest);
+    }
+    if !state.config.rewrite.enabled {
+        return Err(ApiError::AiEngineDisabled);
+    }
+    let text = state.rewrite.compose(text).await?;
+    let total_ms = milliseconds(started);
+    tracing::info!(total_ms, "composed");
+    Ok(Json(ComposeResponse {
+        text,
+        model: state.config.rewrite.model.clone(),
+        total_ms,
+    }))
 }
 
 /// `GET /v1/stream`: audio arrives over a WebSocket while the user is still

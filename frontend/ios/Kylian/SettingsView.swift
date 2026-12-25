@@ -4,6 +4,12 @@ struct SettingsView: View {
     @Bindable private var store = SharedStore.shared
     @State private var editedNode: TranscriptionNode?
     @State private var isAddingNode = false
+    @State private var composeState: ComposeState?
+
+    private enum ComposeState {
+        case ready(String)
+        case unavailable(String)
+    }
 
     var body: some View {
         NavigationStack {
@@ -32,14 +38,9 @@ struct SettingsView: View {
                     Text("Kylian uses the first one that is ready, and moves down the list if it stops. Computers work anywhere while Tailscale is connected.")
                 }
 
-                Section("Transcription Style") {
-                    Picker("Default Mode", selection: $store.mode) {
-                        ForEach(TranscriptionMode.allCases) { mode in
-                            VStack(alignment: .leading) {
-                                Text(mode.title)
-                            }
-                            .tag(mode)
-                        }
+                Section("Profile") {
+                    Picker("Active Profile", selection: $store.mode) {
+                        ForEach(TranscriptionMode.allCases) { Text($0.title).tag($0) }
                     }
                     Text(store.mode.subtitle)
                         .font(.caption)
@@ -51,12 +52,42 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    LabeledContent("AI Compose") {
+                        switch composeState {
+                        case .ready(let name): Text(name)
+                        case .unavailable: Text("Not available")
+                        case nil: ProgressView()
+                        }
+                    }
+                } footer: {
+                    if case .unavailable(let reason) = composeState {
+                        Text("\(reason). Until then, the keyboard types your words as you said them.")
+                    } else {
+                        Text("Tap the sparkles in the keyboard and say what you want written, such as “tell Sam I'm running late”.")
+                    }
+                }
+
+                Section {
+                    Picker("Hold Dictate", selection: $store.holdDictate) {
+                        ForEach(HoldAction.allCases) { Text($0.title).tag($0) }
+                    }
+                    Picker("Hold AI Compose", selection: $store.holdCompose) {
+                        ForEach(HoldAction.allCases) { Text($0.title).tag($0) }
+                    }
+                } header: {
+                    Text("Keyboard Buttons")
+                } footer: {
+                    Text("What the two round buttons do when you hold them. iOS can't open Apple's emoji keyboard from another one, so Kylian has its own.")
+                }
+
+                Section {
+                    Toggle("Auto-Correction", isOn: $store.autoCorrect)
                     Toggle("Prewarm In-Keyboard Mic", isOn: $store.prewarmWebView)
                     Toggle("Haptic Feedback", isOn: $store.enableHaptics)
                 } header: {
                     Text("Keyboard")
                 } footer: {
-                    Text("Prewarming keeps the invisible WebKit mic bridge ready when the keyboard opens so recording starts faster without ever leaving your app.")
+                    Text("Press delete right after a correction to get your own word back. Prewarming keeps the microphone ready, so recording starts faster.")
                 }
 
                 Section("Diagnostics") {
@@ -80,8 +111,19 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .task { await NodeMonitor.shared.refresh() }
+            .task(id: store.nodes) { await checkCompose() }
             .sheet(item: $editedNode) { NodeSheet(node: $0) }
             .sheet(isPresented: $isAddingNode) { NodeEditor(node: nil) }
+        }
+    }
+
+    private func checkCompose() async {
+        let checked = await Composer().check(store.usableNodes)
+        guard !Task.isCancelled else { return }
+        if let first = checked.first(where: { $0.status == .ready }) {
+            composeState = .ready(first.node.displayName)
+        } else {
+            composeState = .unavailable(Composer.reason(checked))
         }
     }
 }

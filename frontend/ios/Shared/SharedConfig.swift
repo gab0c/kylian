@@ -82,7 +82,7 @@ public enum TranscriptionMode: String, Codable, CaseIterable, Identifiable, Send
 
     public var symbolName: String {
         switch self {
-        case .formal: return "sparkles"
+        case .formal: return "briefcase"
         case .casual: return "bubble.left"
         case .veryCasual: return "textformat.abc"
         }
@@ -93,6 +93,27 @@ public enum TranscriptionMode: String, Codable, CaseIterable, Identifiable, Send
         case .formal: return .casual
         case .casual: return .veryCasual
         case .veryCasual: return .formal
+        }
+    }
+}
+
+/// What holding down one of the keyboard's two microphone buttons does.
+public enum HoldAction: String, CaseIterable, Identifiable, Sendable {
+    case emoji
+    case undo
+    case nextStyle = "next_style"
+    case nextKeyboard = "next_keyboard"
+    case nothing
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .emoji: return "Emoji"
+        case .undo: return "Undo Last Dictation"
+        case .nextStyle: return "Switch Profile"
+        case .nextKeyboard: return "Next Keyboard"
+        case .nothing: return "Nothing"
         }
     }
 }
@@ -133,6 +154,8 @@ public struct DictationRecord: Codable, Identifiable, Equatable, Sendable {
     public var mode: TranscriptionMode
     public var source: String
     public var nodeName: String?
+    /// Set when AI Compose wrote the text. `rawText` is then what the user asked for.
+    public var isComposed: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -143,7 +166,8 @@ public struct DictationRecord: Codable, Identifiable, Equatable, Sendable {
         inferenceMs: Double,
         mode: TranscriptionMode,
         source: String,
-        nodeName: String? = nil
+        nodeName: String? = nil,
+        isComposed: Bool? = nil
     ) {
         self.id = id
         self.text = text
@@ -154,6 +178,7 @@ public struct DictationRecord: Codable, Identifiable, Equatable, Sendable {
         self.mode = mode
         self.source = source
         self.nodeName = nodeName
+        self.isComposed = isComposed
     }
 }
 
@@ -173,6 +198,11 @@ public final class SharedStore {
         static let enableHaptics = "pf.enableHaptics"
         static let prewarmWebView = "pf.prewarmWebView"
         static let autoTrailingSpace = "pf.autoTrailingSpace"
+        static let holdDictate = "pf.holdDictate"
+        static let holdCompose = "pf.holdCompose"
+        static let autoCorrect = "pf.autoCorrect"
+        static let ignoredCorrections = "pf.ignoredCorrections"
+        static let emojiHistory = "pf.emojiHistory"
         static let dictionary = "pf.dictionary"
         static let history = "pf.history"
         static let didSeedDefaults = "pf.didSeedDefaults"
@@ -221,6 +251,32 @@ public final class SharedStore {
         didSet { defaults.set(autoTrailingSpace, forKey: Keys.autoTrailingSpace) }
     }
 
+    /// What holding the microphone button does.
+    public var holdDictate: HoldAction {
+        didSet { if holdDictate != oldValue { defaults.set(holdDictate.rawValue, forKey: Keys.holdDictate) } }
+    }
+
+    /// What holding the AI Compose button does.
+    public var holdCompose: HoldAction {
+        didSet { if holdCompose != oldValue { defaults.set(holdCompose.rawValue, forKey: Keys.holdCompose) } }
+    }
+
+    public var autoCorrect: Bool {
+        didSet { if autoCorrect != oldValue { defaults.set(autoCorrect, forKey: Keys.autoCorrect) } }
+    }
+
+    /// Words the user changed back after a correction, in lowercase.
+    public var ignoredCorrections: [String] {
+        get { defaults.stringArray(forKey: Keys.ignoredCorrections) ?? [] }
+        set { defaults.set(Array(newValue.suffix(500)), forKey: Keys.ignoredCorrections) }
+    }
+
+    /// Encoded by the keyboard, which is the only one that uses it.
+    public var emojiHistory: Data? {
+        get { defaults.data(forKey: Keys.emojiHistory) }
+        set { defaults.set(newValue, forKey: Keys.emojiHistory) }
+    }
+
     public var dictionary: [DictionaryEntry] {
         didSet { if dictionary != oldValue { saveCodable(dictionary, forKey: Keys.dictionary) } }
     }
@@ -249,6 +305,9 @@ public final class SharedStore {
         self.enableHaptics = defaults.object(forKey: Keys.enableHaptics) as? Bool ?? true
         self.prewarmWebView = defaults.object(forKey: Keys.prewarmWebView) as? Bool ?? true
         self.autoTrailingSpace = defaults.object(forKey: Keys.autoTrailingSpace) as? Bool ?? false
+        self.holdDictate = Self.loadHoldAction(from: defaults, forKey: Keys.holdDictate)
+        self.holdCompose = Self.loadHoldAction(from: defaults, forKey: Keys.holdCompose)
+        self.autoCorrect = defaults.object(forKey: Keys.autoCorrect) as? Bool ?? true
         self.lastDiagnostic = defaults.string(forKey: Keys.lastDiagnostic) ?? ""
 
         let loadedDict: [DictionaryEntry] = Self.loadCodable(from: defaults, forKey: Keys.dictionary) ?? []
@@ -284,6 +343,9 @@ public final class SharedStore {
         enableHaptics = defaults.object(forKey: Keys.enableHaptics) as? Bool ?? true
         prewarmWebView = defaults.object(forKey: Keys.prewarmWebView) as? Bool ?? true
         autoTrailingSpace = defaults.object(forKey: Keys.autoTrailingSpace) as? Bool ?? false
+        holdDictate = Self.loadHoldAction(from: defaults, forKey: Keys.holdDictate)
+        holdCompose = Self.loadHoldAction(from: defaults, forKey: Keys.holdCompose)
+        autoCorrect = defaults.object(forKey: Keys.autoCorrect) as? Bool ?? true
         lastDiagnostic = defaults.string(forKey: Keys.lastDiagnostic) ?? ""
         if let loadedDict: [DictionaryEntry] = Self.loadCodable(from: defaults, forKey: Keys.dictionary) {
             dictionary = loadedDict
@@ -335,6 +397,10 @@ public final class SharedStore {
             return nil
         }
         return text
+    }
+
+    private static func loadHoldAction(from defaults: UserDefaults, forKey key: String) -> HoldAction {
+        defaults.string(forKey: key).flatMap(HoldAction.init) ?? .emoji
     }
 
     static func loadNodes(

@@ -70,6 +70,12 @@ targets:
     platform: iOS
     sources:
       - path: Tests
+      # The keyboard's own code isn't part of the app, so the tests build them.
+      - path: KylianKeyboard/Typing
+      - path: KylianKeyboard/Keys
+      - path: KylianKeyboard/SystemSpeller.swift
+      - path: KylianKeyboard/Resources
+        buildPhase: resources
       - path: ../../backend/tests/fixtures/cleanup.json
         buildPhase: resources
     dependencies:

@@ -5,21 +5,38 @@ import SwiftUI
 @MainActor
 @Observable
 final class KeyboardViewModel {
+    /// What happens to the words once they are recognised.
+    enum Purpose: Equatable {
+        case dictate
+        case compose
+    }
+
     enum Phase: Equatable {
         case idle
         case starting
         case recording
         case transcribing
-        case inserted(preview: String, latencyMs: Int)
-        case error(message: String, recovery: RecoveryAction)
+        case composing
+        /// Something the user should know, that needs nothing from them.
+        case notice(String)
+        case error(message: String, recovery: Recovery)
     }
 
-    enum RecoveryAction: Equatable {
-        case none
-        case retry
+    enum Recovery: Equatable {
+        case tryAgain
         case openMicSetup
-        case openAppSettings
+        case openSettings
         case openFallbackDictation
+
+        /// The screen of the Kylian app that fixes it.
+        var appScreen: String? {
+            switch self {
+            case .tryAgain: nil
+            case .openMicSetup: "setup-mic"
+            case .openSettings: "settings"
+            case .openFallbackDictation: "dictate"
+            }
+        }
     }
 
     enum ServerStatus: Equatable {
@@ -28,480 +45,434 @@ final class KeyboardViewModel {
         case unreachable
     }
 
-    enum KeyboardPage: Equatable {
-        case numbers
-        case symbols
-        case letters
-    }
+    private(set) var phase: Phase = .idle
+    private(set) var purpose: Purpose = .dictate
+    private(set) var serverStatus: ServerStatus = .unknown
+    private(set) var bands = [Float](repeating: 0, count: SpeechSpectrum.bandCount)
+    private(set) var elapsedSeconds = 0
+    private(set) var canUndo = false
+    private(set) var mode: TranscriptionMode = SharedStore.shared.mode
+    private(set) var holdDictate = SharedStore.shared.holdDictate
+    private(set) var holdCompose = SharedStore.shared.holdCompose
+    private(set) var showsEmoji = false
+    var hasFullAccess = false
 
-    enum ShiftState: Equatable {
-        case off
-        case shifted
-        case capsLock
-    }
+    // What the text field asked for.
+    private(set) var field: KeyboardField = .text
+    private(set) var returnKey = ReturnKeyStyle(.default)
+    private(set) var isReturnEnabled = true
+    private(set) var isDark = false
+    var showsGlobe = false
+    var metrics: KeyLayout.Metrics = .portrait
 
-    var phase: Phase = .idle
-    var page: KeyboardPage = .numbers
-    var shiftState: ShiftState = .shifted
-    var hasFullAccess: Bool = false
-    var serverStatus: ServerStatus = .unknown
-    var waveformLevels: [CGFloat] = Array(repeating: 0.12, count: 18)
-    var elapsedSeconds: Int = 0
-    var canUndo: Bool = false
-    var lastLatencyMs: Int?
-    var mode: TranscriptionMode = SharedStore.shared.mode
-    var showNeedsInputSwitchKey: Bool = false
+    let typist = Typist()
+
+    @ObservationIgnored var onAdvanceKeyboard: () -> Void = {}
+    @ObservationIgnored var onMoveCursor: (Int) -> Void = { _ in }
+    @ObservationIgnored var onKeyDown: () -> Void = {}
 
     private let recorder = WebViewAudioRecorder()
-    private var streamSession: DictationSession?
+    private let composer = Composer()
+    private var spectrum = SpeechSpectrum()
+    private var session: DictationSession?
+    private var composeCheck: Task<[(node: TranscriptionNode, status: ComposeStatus)], Never>?
+    private var work: Task<Void, Never>?
     private var elapsedTimer: Timer?
-    private var insertedResetTask: Task<Void, Never>?
+    private var messageReset: Task<Void, Never>?
     private var healthTask: Task<Void, Never>?
     private var lastHealthCheckAt: Date?
     private var recordingStartedAt: Date?
-    private var lastInsertedCharCount: Int = 0
-    private var rawLevelHistory: [CGFloat] = Array(repeating: 0.10, count: 18)
-    private var activeRecordingToken = UUID()
-    private var lastShiftTapAt: Date?
-
-    // Callbacks provided by KeyboardViewController
-    var onInsertText: ((String) -> Void)?
-    var onDeleteBackward: ((Int) -> Void)?
-    var onContextBeforeCursor: (() -> String?)?
-    var onOpenURL: ((URL) -> Void)?
-    var onAdvanceKeyboard: (() -> Void)?
+    private var lastInsertion = ""
+    private var emojiCatalog: EmojiCatalog?
 
     init() {
-        configureRecorderCallbacks()
+        configureRecorder()
+        typist.onRejectedCorrection = { SharedStore.shared.ignoredCorrections.append($0.lowercased()) }
     }
 
-    var isActivelyRecording: Bool {
-        phase == .starting || phase == .recording
+    /// Everything but the profile makes room while the pill has something to show.
+    var isPillExpanded: Bool { phase != .idle }
+
+    var height: CGFloat { KeyboardToolbar.height + metrics.height }
+
+    var surface: KeySurfaceView.State {
+        KeySurfaceView.State(
+            page: typist.page, shift: typist.shift, field: field, returnKey: returnKey,
+            isReturnEnabled: isReturnEnabled, showsGlobe: showsGlobe, isDark: isDark, metrics: metrics
+        )
     }
 
-    func attachRecorder(to hostView: UIView) {
+    // MARK: - The keyboard comes and goes
+
+    func attachRecorder(to view: UIView) {
         SharedStore.shared.reload()
-        mode = SharedStore.shared.mode
-        recorder.attach(to: hostView, prewarm: hasFullAccess && SharedStore.shared.prewarmWebView)
+        recorder.attach(to: view, prewarm: hasFullAccess && SharedStore.shared.prewarmWebView)
     }
 
-    func handleAppear(hasFullAccess: Bool, needsInputModeSwitchKey: Bool) {
+    func handleAppear(hasFullAccess: Bool) {
         self.hasFullAccess = hasFullAccess
-        self.showNeedsInputSwitchKey = needsInputModeSwitchKey
-        SharedStore.shared.reload()
-        self.mode = SharedStore.shared.mode
-        updateAutoShift()
+        let store = SharedStore.shared
+        store.reload()
+        mode = store.mode
+        holdDictate = store.holdDictate
+        holdCompose = store.holdCompose
+        showsEmoji = false
+        prepareCorrector()
 
-        if hasFullAccess && SharedStore.shared.prewarmWebView {
-            recorder.prewarm()
-        }
-
-        // Check if user returned from companion-app fallback dictation
-        if let handoffText = SharedStore.shared.consumePendingHandoffText() {
-            insertTranscriptText(handoffText, latencyMs: 0)
-        }
-
-        if hasFullAccess {
-            refreshHealthIfNeeded()
-        }
+        if hasFullAccess, store.prewarmWebView { recorder.prewarm() }
+        // Text dictated in the app, when recording in the keyboard didn't work.
+        if let text = store.consumePendingHandoffText() { insert(text) }
+        if hasFullAccess { refreshHealthIfNeeded() }
     }
 
     func handleDisappear() {
-        cancelRecording(silent: true)
+        cancel(silently: true)
     }
 
     func handleMemoryWarning() {
-        if phase == .idle {
-            recorder.teardown()
+        if phase == .idle { recorder.teardown() }
+        if !showsEmoji { emojiCatalog = nil }
+    }
+
+    func update(
+        field: KeyboardField, startsWithNumbers: Bool, returnKey: ReturnKeyStyle, isReturnEnabled: Bool, isDark: Bool
+    ) {
+        if self.field != field || self.returnKey != returnKey {
+            self.field = field
+            self.returnKey = returnKey
+            typist.startOver(on: startsWithNumbers ? .numbers : .letters)
+        }
+        if self.isReturnEnabled != isReturnEnabled { self.isReturnEnabled = isReturnEnabled }
+        if self.isDark != isDark { self.isDark = isDark }
+    }
+
+    // MARK: - Typing
+
+    var keyActions: KeySurfaceView.Actions {
+        func typing(_ action: @escaping (Typist) -> Void) -> () -> Void {
+            { [weak self] in
+                guard let self else { return }
+                action(typist)
+                forgetInsertion()
+            }
+        }
+        return KeySurfaceView.Actions(
+            character: { [weak self] character in
+                self?.typist.type(character)
+                self?.forgetInsertion()
+            },
+            space: typing { $0.space() },
+            newline: typing { $0.newline() },
+            delete: typing { $0.delete() },
+            deleteWord: typing { $0.deleteWord() },
+            shiftDown: { [weak self] in self?.typist.shiftDown() },
+            shiftUp: { [weak self] in self?.typist.shiftUp() },
+            page: { [weak self] in self?.typist.show($0) },
+            emoji: { [weak self] in self?.showsEmoji = true },
+            moveCursor: { [weak self] in
+                self?.onMoveCursor($0)
+                self?.forgetInsertion()
+            },
+            feedback: { [weak self] in self?.keyDown() },
+            tick: { HapticFeedback.keyTap() }
+        )
+    }
+
+    private func keyDown() {
+        onKeyDown()
+        HapticFeedback.keyTap()
+    }
+
+    private func prepareCorrector() {
+        let store = SharedStore.shared
+        var corrector = typist.corrector ?? WordCorrector(speller: SystemSpeller())
+        corrector.knownWords.formUnion(store.ignoredCorrections)
+        for entry in store.dictionary {
+            corrector.knownWords.formUnion(entry.replacement.lowercased().split(separator: " ").map(String.init))
+        }
+        typist.corrector = corrector
+        typist.isEnglish = Locale.preferredLanguages.first?.hasPrefix("en") ?? true
+    }
+
+    /// The user's contacts and text replacements, from iOS.
+    func learn(_ lexicon: [(input: String, text: String)]) {
+        for (input, text) in lexicon {
+            if input.lowercased() == text.lowercased() {
+                typist.corrector?.knownWords.formUnion(text.lowercased().split(separator: " ").map(String.init))
+            } else {
+                typist.corrector?.replacements[input.lowercased()] = text
+            }
         }
     }
 
-    func cycleMode() {
+    // MARK: - Emoji
+
+    func makeEmojiPanel() -> EmojiPanelView {
+        let catalog = emojiCatalog ?? .bundled()
+        emojiCatalog = catalog
+        let store = SharedStore.shared
+        let history = store.emojiHistory.flatMap { try? JSONDecoder().decode(EmojiHistory.self, from: $0) }
+        let panel = EmojiPanelView(catalog: catalog, history: history ?? EmojiHistory()) {
+            store.emojiHistory = try? JSONEncoder().encode($0)
+        }
+        panel.actions = EmojiPanelView.Actions(
+            insert: { [weak self] in
+                self?.typist.insertVerbatim($0)
+                self?.forgetInsertion()
+            },
+            delete: { [weak self] in
+                self?.typist.delete()
+                self?.forgetInsertion()
+            },
+            close: { [weak self] in self?.showsEmoji = false },
+            feedback: { [weak self] in self?.keyDown() }
+        )
+        return panel
+    }
+
+    // MARK: - Toolbar
+
+    func select(_ mode: TranscriptionMode) {
         HapticFeedback.keyTap()
-        mode = mode.next
+        self.mode = mode
         SharedStore.shared.mode = mode
     }
 
-    func selectMode(_ newMode: TranscriptionMode) {
-        HapticFeedback.keyTap()
-        mode = newMode
-        SharedStore.shared.mode = newMode
-    }
-
-    func toggleDictation() {
-        switch phase {
-        case .starting:
-            cancelRecording()
-        case .recording:
-            stopAndTranscribe()
-        case .transcribing:
-            break
-        case .idle, .inserted, .error:
-            startDictation()
+    func performHold(_ action: HoldAction) {
+        guard action != .nothing else { return }
+        HapticFeedback.startListening()
+        switch action {
+        case .emoji: showsEmoji.toggle()
+        case .undo: undo()
+        case .nextStyle: select(mode.next)
+        case .nextKeyboard: onAdvanceKeyboard()
+        case .nothing: break
         }
     }
 
-    func startDictation() {
-        guard hasFullAccess else {
-            HapticFeedback.error()
-            phase = .error(
-                message: "Enable Allow Full Access in Settings → Keyboards → Kylian.",
-                recovery: .openAppSettings
-            )
-            return
-        }
-
-        guard phase == .idle || phase.isInsertedOrError else { return }
-
-        insertedResetTask?.cancel()
-        SharedStore.shared.reload()
-        mode = SharedStore.shared.mode
-
-        let token = UUID()
-        activeRecordingToken = token
-        elapsedSeconds = 0
-        recordingStartedAt = nil
-        rawLevelHistory = Array(repeating: 0.08, count: 18)
-        waveformLevels = rawLevelHistory
-        phase = .starting
-        // Light tap acknowledgement only; the real "start speaking" haptic fires
-        // once the first live audio buffer actually arrives in onRecordingLive.
-        HapticFeedback.keyTap()
-
-        let context = onContextBeforeCursor?().map { String($0.suffix(80)) }
-        let store = SharedStore.shared
-        let session = DictationSession(
-            nodes: store.usableNodes,
-            options: DictationOptions(
-                mode: mode,
-                dictionary: store.dictionary,
-                context: context,
-                smartSpacing: store.smartSpacing
-            ),
-            useStreaming: store.useStreamingWebSocket
-        )
-        self.streamSession = session
-
-        Task {
-            await session.open()
-        }
-
-        recorder.startRecording()
-    }
-
-    func stopAndTranscribe() {
-        guard phase == .recording || phase == .starting else { return }
-        stopElapsedTimer()
-        HapticFeedback.stopListening()
-
-        let currentToken = activeRecordingToken
-        let (pcmData, duration) = recorder.stopRecording()
-        let activeSession = streamSession
-        streamSession = nil
-
-        guard pcmData.count >= 640, let activeSession else {
-            Task { await activeSession?.cancel() }
-            phase = .error(message: "Too short — try speaking a little longer.", recovery: .retry)
-            scheduleIdleReset(after: 2.2)
-            return
-        }
-
-        phase = .transcribing
-        let currentMode = mode
-
-        Task {
-            do {
-                let response = try await activeSession.finish()
-
-                guard self.activeRecordingToken == currentToken else { return }
-
-                let trimmed = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else {
-                    self.phase = .error(message: "Didn't catch any speech.", recovery: .retry)
-                    self.scheduleIdleReset(after: 2.0)
-                    return
-                }
-
-                var finalInsertion = response.text
-                if SharedStore.shared.autoTrailingSpace && !finalInsertion.hasSuffix(" ") && !finalInsertion.hasSuffix("\n") {
-                    finalInsertion += " "
-                }
-
-                let latency = Int(round(response.inferenceMs))
-                self.lastLatencyMs = latency
-                self.serverStatus = .connected
-
-                let record = DictationRecord(
-                    text: trimmed,
-                    rawText: response.rawText,
-                    durationSeconds: max(duration, response.durationSeconds),
-                    inferenceMs: response.inferenceMs,
-                    mode: currentMode,
-                    source: "Keyboard",
-                    nodeName: response.nodeName
-                )
-                SharedStore.shared.appendHistory(record)
-                self.insertTranscriptText(finalInsertion, latencyMs: latency)
-            } catch let err as ParakeetError {
-                guard self.activeRecordingToken == currentToken else { return }
-                HapticFeedback.error()
-                switch err {
-                case .serverUnreachable, .noNodeAnswered, .phoneNotReady: self.serverStatus = .unreachable
-                default: break
-                }
-                self.phase = .error(
-                    message: err.localizedDescription,
-                    recovery: .openAppSettings
-                )
-            } catch {
-                guard self.activeRecordingToken == currentToken else { return }
-                HapticFeedback.error()
-                self.phase = .error(message: error.localizedDescription, recovery: .retry)
-            }
-        }
-    }
-
-    func cancelRecording(silent: Bool = false) {
-        activeRecordingToken = UUID()
-        stopElapsedTimer()
-        recorder.cancelRecording()
-        let activeSession = streamSession
-        streamSession = nil
-        if let activeSession {
-            Task { await activeSession.cancel() }
-        }
-        if !silent {
-            HapticFeedback.keyTap()
-        }
+    func dismissMessage() {
+        messageReset?.cancel()
         phase = .idle
     }
 
-    func undoLastInsertion() {
-        guard canUndo, lastInsertedCharCount > 0 else { return }
+    func undo() {
+        guard canUndo, let target = typist.target else { return }
         HapticFeedback.keyTap()
-        onDeleteBackward?(lastInsertedCharCount)
-        lastInsertedCharCount = 0
+        // iOS shows only the text near the cursor. If that isn't what was inserted, the cursor
+        // moved, and deleting would take something else.
+        let before = target.textBeforeCursor
+        if before.isEmpty || before.hasSuffix(lastInsertion) || lastInsertion.hasSuffix(before) {
+            for _ in 0..<lastInsertion.count { target.deleteBackward() }
+        }
+        forgetInsertion()
+        typist.textChanged()
+    }
+
+    private func forgetInsertion() {
+        guard canUndo else { return }
         canUndo = false
-        if case .inserted = phase {
-            phase = .idle
-        }
+        lastInsertion = ""
     }
 
-    // MARK: - Key Input
-
-    func insertCharacter(_ char: String) {
-        HapticFeedback.keyTap()
-        let output: String
-        if page == .letters {
-            output = (shiftState == .off) ? char.lowercased() : char.uppercased()
-            if shiftState == .shifted {
-                shiftState = .off
-            }
-        } else {
-            output = char
-        }
-        onInsertText?(output)
-        canUndo = false
-        lastInsertedCharCount = 0
-        if char == "\n" {
-            updateAutoShift()
-        }
-    }
-
-    func insertSpace() {
-        HapticFeedback.keyTap()
-        onInsertText?(" ")
-        canUndo = false
-        lastInsertedCharCount = 0
-        updateAutoShift()
-    }
-
-    func insertReturn() {
-        HapticFeedback.keyTap()
-        onInsertText?("\n")
-        canUndo = false
-        lastInsertedCharCount = 0
-        if shiftState != .capsLock {
-            shiftState = .shifted
-        }
-    }
-
-    func deleteOneBackward() {
-        onDeleteBackward?(1)
-        canUndo = false
-        lastInsertedCharCount = 0
-    }
-
-    func toggleShift() {
-        HapticFeedback.keyTap()
-        let now = Date()
-        if let last = lastShiftTapAt, now.timeIntervalSince(last) < 0.32, shiftState == .shifted {
-            shiftState = .capsLock
-            lastShiftTapAt = nil
-            return
-        }
-        lastShiftTapAt = now
-        switch shiftState {
-        case .off:
-            shiftState = .shifted
-        case .shifted, .capsLock:
-            shiftState = .off
-        }
-    }
-
-    func switchPage(_ target: KeyboardPage) {
-        HapticFeedback.keyTap()
-        page = target
-        if target == .letters {
-            updateAutoShift()
-        }
-    }
-
-    func performRecovery(_ action: RecoveryAction) {
-        switch action {
-        case .none:
-            phase = .idle
-        case .retry:
-            phase = .idle
-            startDictation()
-        case .openMicSetup:
-            if let url = URL(string: "\(AppGroup.urlScheme)://setup-mic") {
-                onOpenURL?(url)
-            }
-        case .openAppSettings:
-            if let url = URL(string: "\(AppGroup.urlScheme)://settings") {
-                onOpenURL?(url)
-            }
-        case .openFallbackDictation:
-            if let url = URL(string: "\(AppGroup.urlScheme)://dictate") {
-                onOpenURL?(url)
-            }
-        }
-    }
-
-    func openCompanionSettings() {
-        HapticFeedback.keyTap()
-        if let url = URL(string: "\(AppGroup.urlScheme)://settings") {
-            onOpenURL?(url)
-        }
-    }
-
-    // MARK: - Private
-
-    private func updateAutoShift() {
-        guard shiftState != .capsLock else { return }
-        let ctx = onContextBeforeCursor?() ?? ""
-        if ctx.isEmpty || ctx.hasSuffix("\n") || ctx.hasSuffix(". ") || ctx.hasSuffix("! ") || ctx.hasSuffix("? ") {
-            shiftState = .shifted
-        } else {
-            shiftState = .off
-        }
-    }
-
-    private func insertTranscriptText(_ text: String, latencyMs: Int) {
-        onInsertText?(text)
-        lastInsertedCharCount = text.count
+    private func insert(_ text: String) {
+        guard let target = typist.target else { return }
+        target.insertText(text)
+        lastInsertion = text
         canUndo = true
         HapticFeedback.inserted()
-
-        let preview = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        phase = .inserted(preview: preview, latencyMs: latencyMs)
-        scheduleIdleReset(after: 2.5)
+        typist.textChanged()
     }
 
-    private func scheduleIdleReset(after seconds: Double) {
-        insertedResetTask?.cancel()
-        insertedResetTask = Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            if case .inserted = self.phase {
-                self.phase = .idle
-            } else if case .error(_, let recovery) = self.phase, recovery == .retry {
-                self.phase = .idle
-            }
-        }
-    }
+    // MARK: - Recording
 
-    private func configureRecorderCallbacks() {
-        recorder.onRecordingLive = { [weak self] _ in
-            guard let self else { return }
-            if self.phase == .starting {
-                self.phase = .recording
-                self.recordingStartedAt = Date()
-                self.startElapsedTimer()
-                HapticFeedback.startListening()
-            }
-        }
-
-        recorder.onPCMChunk = { [weak self] chunk, level in
-            guard let self else { return }
-            if self.phase == .starting {
-                self.phase = .recording
-                self.recordingStartedAt = Date()
-                self.startElapsedTimer()
-                HapticFeedback.startListening()
-            }
-            self.pushAudioLevel(CGFloat(level))
-            if let session = self.streamSession {
-                Task {
-                    await session.appendPCMChunk(chunk)
-                }
-            }
-        }
-
-        recorder.onAudioLevel = { [weak self] level in
-            self?.pushAudioLevel(CGFloat(level))
-        }
-
-        recorder.onError = { [weak self] err in
-            guard let self else { return }
-            self.stopElapsedTimer()
-            let active = self.streamSession
-            self.streamSession = nil
-            if let active {
-                Task { await active.cancel() }
-            }
+    func start(_ purpose: Purpose) {
+        guard hasFullAccess else {
             HapticFeedback.error()
-            switch err {
+            phase = .error(
+                message: "Turn on Allow Full Access in Settings → Keyboards → Kylian.",
+                recovery: .openSettings
+            )
+            return
+        }
+        switch phase {
+        case .idle, .notice, .error: break
+        case .starting, .recording, .transcribing, .composing: return
+        }
+
+        messageReset?.cancel()
+        let store = SharedStore.shared
+        store.reload()
+        mode = store.mode
+        self.purpose = purpose
+        elapsedSeconds = 0
+        recordingStartedAt = nil
+        spectrum = SpeechSpectrum()
+        bands = [Float](repeating: 0, count: SpeechSpectrum.bandCount)
+        phase = .starting
+        // Only says the tap was seen. The one that means "speak" comes with the first sound.
+        HapticFeedback.keyTap()
+
+        let nodes = store.usableNodes
+        let session = DictationSession(
+            nodes: nodes,
+            options: purpose == .dictate
+                ? DictationOptions(
+                    mode: mode, dictionary: store.dictionary,
+                    context: typist.target.map { String($0.textBeforeCursor.suffix(80)) },
+                    smartSpacing: store.smartSpacing
+                )
+                // The request is read by a model, so it doesn't have to fit the text around it.
+                : DictationOptions(mode: .formal, dictionary: store.dictionary, context: nil, smartSpacing: false),
+            useStreaming: store.useStreamingWebSocket
+        )
+        self.session = session
+        Task { await session.open() }
+        if purpose == .compose {
+            composeCheck = Task { [composer] in
+                let checked = await composer.check(nodes)
+                if checked.first(where: { $0.status == .ready })?.node.kind == .thisDevice { OnDeviceWriter.prewarm() }
+                return checked
+            }
+        }
+        recorder.startRecording()
+    }
+
+    func finish() {
+        guard phase == .recording, let session else { return }
+        stopElapsedTimer()
+        HapticFeedback.stopListening()
+        let (pcm, duration) = recorder.stopRecording()
+        self.session = nil
+
+        guard pcm.count >= 640 else {
+            Task { await session.cancel() }
+            show("Too short. Try speaking a little longer.")
+            return
+        }
+        phase = .transcribing
+        let purpose = purpose, mode = purpose == .compose ? TranscriptionMode.formal : mode
+        let check = composeCheck
+        work = Task {
+            do {
+                let response = try await session.finish()
+                try Task.checkCancellation()
+                serverStatus = .connected
+                let spoken = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !spoken.isEmpty else { return show("Didn't catch any speech.") }
+
+                var record = DictationRecord(
+                    text: spoken, rawText: response.rawText,
+                    durationSeconds: max(duration, response.durationSeconds),
+                    inferenceMs: response.inferenceMs, mode: mode,
+                    source: "Keyboard", nodeName: response.nodeName
+                )
+                guard purpose == .compose else {
+                    SharedStore.shared.appendHistory(record)
+                    phase = .idle
+                    let needsSpace = SharedStore.shared.autoTrailingSpace && response.text.last?.isWhitespace != true
+                    insert(needsSpace ? response.text + " " : response.text)
+                    return
+                }
+
+                phase = .composing
+                do {
+                    let result = try await composer.compose(spoken, using: await check?.value ?? [])
+                    try Task.checkCancellation()
+                    record.text = result.text
+                    record.rawText = spoken
+                    record.nodeName = result.nodeName
+                    record.isComposed = true
+                    SharedStore.shared.appendHistory(record)
+                    phase = .idle
+                    insert(spaced(result.text))
+                } catch let error as ComposeError {
+                    // What they said is still worth having.
+                    try Task.checkCancellation()
+                    SharedStore.shared.appendHistory(record)
+                    insert(spaced(spoken))
+                    show("\(error.localizedDescription). Typed your words instead.", for: 5)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                HapticFeedback.error()
+                switch error as? ParakeetError {
+                case .serverUnreachable, .noNodeAnswered, .phoneNotReady: serverStatus = .unreachable
+                default: break
+                }
+                phase = .error(
+                    message: error.localizedDescription,
+                    recovery: error is ParakeetError ? .openSettings : .tryAgain
+                )
+            }
+        }
+    }
+
+    func cancel(silently: Bool = false) {
+        messageReset?.cancel()
+        work?.cancel()
+        composeCheck?.cancel()
+        stopElapsedTimer()
+        recorder.cancelRecording()
+        if let session { Task { await session.cancel() } }
+        session = nil
+        if !silently { HapticFeedback.keyTap() }
+        phase = .idle
+    }
+
+    /// Composed text keeps its own capitals, so it only needs a space when it follows a word.
+    private func spaced(_ text: String) -> String {
+        guard let last = typist.target?.textBeforeCursor.last, !last.isWhitespace, !"([\"“‘/".contains(last) else {
+            return text
+        }
+        return " " + text
+    }
+
+    private func show(_ message: String, for seconds: Double = 2.4) {
+        phase = .notice(message)
+        messageReset?.cancel()
+        messageReset = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, case .notice = phase else { return }
+            phase = .idle
+        }
+    }
+
+    private func configureRecorder() {
+        recorder.onRecordingLive = { [weak self] _ in self?.recordingIsLive() }
+        recorder.onPCMChunk = { [weak self] chunk, _ in
+            guard let self else { return }
+            recordingIsLive()
+            bands = spectrum.add(chunk)
+            if let session { Task { await session.appendPCMChunk(chunk) } }
+        }
+        recorder.onError = { [weak self] error in
+            guard let self else { return }
+            stopElapsedTimer()
+            composeCheck?.cancel()
+            if let session { Task { await session.cancel() } }
+            session = nil
+            HapticFeedback.error()
+            phase = switch error {
             case .permissionDenied:
-                self.phase = .error(
-                    message: "Grant microphone access once in Kylian.",
-                    recovery: .openMicSetup
-                )
+                .error(message: "Allow the microphone once in the Kylian app.", recovery: .openMicSetup)
             case .startTimedOut, .micUnavailable, .webViewNotAttached:
-                self.phase = .error(
-                    message: err.localizedDescription,
-                    recovery: .openFallbackDictation
-                )
+                .error(message: error.localizedDescription, recovery: .openFallbackDictation)
             }
         }
     }
 
-    private func pushAudioLevel(_ level: CGFloat) {
-        let clamped = max(0.08, min(1.0, level))
-        var next = rawLevelHistory
-        let mid = next.count / 2
-        if mid > 1 {
-            for i in stride(from: 0, to: mid - 1, by: 1) {
-                next[i] = next[i + 1] * 0.92
-            }
-            for i in stride(from: next.count - 1, through: mid + 1, by: -1) {
-                next[i] = next[i - 1] * 0.92
-            }
-        }
-        let jitter = CGFloat.random(in: 0.88...1.12)
-        next[mid - 1] = min(1.0, clamped * jitter)
-        next[mid] = clamped
-        rawLevelHistory = next
-        waveformLevels = next
-    }
-
-    private func startElapsedTimer() {
+    private func recordingIsLive() {
+        guard phase == .starting else { return }
+        phase = .recording
+        let started = Date()
+        recordingStartedAt = started
+        HapticFeedback.startListening()
         elapsedTimer?.invalidate()
         elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let started = self.recordingStartedAt else { return }
-                self.elapsedSeconds = max(0, Int(Date().timeIntervalSince(started)))
+                guard let self, self.phase == .recording else { return }
+                let seconds = Int(Date().timeIntervalSince(started))
+                if self.elapsedSeconds != seconds { self.elapsedSeconds = seconds }
             }
         }
     }
@@ -512,9 +483,7 @@ final class KeyboardViewModel {
     }
 
     private func refreshHealthIfNeeded() {
-        if let last = lastHealthCheckAt, Date().timeIntervalSince(last) < 25 {
-            return
-        }
+        if let lastHealthCheckAt, Date().timeIntervalSince(lastHealthCheckAt) < 25 { return }
         lastHealthCheckAt = Date()
         healthTask?.cancel()
         let nodes = SharedStore.shared.usableNodes
@@ -522,19 +491,8 @@ final class KeyboardViewModel {
         healthTask = Task {
             let best = await NodeDirectory.shared.best(of: nodes, ignoringRecentChecks: true)
             guard !Task.isCancelled else { return }
-            self.serverStatus = best == nil ? .unreachable : .connected
-            if let best, best.kind == .thisDevice {
-                await OnDeviceSpeech.prewarm(language: best.language)
-            }
-        }
-    }
-}
-
-private extension KeyboardViewModel.Phase {
-    var isInsertedOrError: Bool {
-        switch self {
-        case .inserted, .error: return true
-        default: return false
+            serverStatus = best == nil ? .unreachable : .connected
+            if let best, best.kind == .thisDevice { await OnDeviceSpeech.prewarm(language: best.language) }
         }
     }
 }
