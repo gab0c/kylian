@@ -326,6 +326,23 @@ class LiveTranscriberTest {
     }
 
     @Test
+    fun aNoiseWithoutWordsEndsTheSearch() = runTest {
+        val slow = SlowToneDecoder()
+        val decoder = object : SpeechDecoder by slow {
+            override suspend fun decode(samples: ShortArray): List<Token> {
+                val tokens = slow.decode(samples)
+                return if (samples.any { it.toInt() == 3_000 }) emptyList() else tokens
+            }
+        }
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val job = transcribing(decoder, channel)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(700), tone(300, 3_000), silence(100))).join()
+        channel.close()
+        assertEquals("w2000.", job.await())
+        assertTrue("Gives up soon: ${slow.passes} passes", slow.passes <= 6)
+    }
+
+    @Test
     fun aVeryShortLastWordIsHeard() = runTest {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         val job = transcribing(SlowToneDecoder(), channel)

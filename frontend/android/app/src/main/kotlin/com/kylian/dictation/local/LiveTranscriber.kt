@@ -232,7 +232,7 @@ object LiveTranscriber {
         private var retries: Int = 0
         private var heardAllAgain = false
 
-        /** The last pass heard nothing, so the next one covers only the new speech, without the overlap. */
+        /** Passes heard nothing in a new phrase, so the next one covers only that, without the overlap. */
         private var withoutOverlap = false
 
         fun copySamples(start: Int, endExclusive: Int): ShortArray {
@@ -404,6 +404,13 @@ object LiveTranscriber {
             )
         }
 
+        /** The new speech is a phrase of its own, so it can be cut out without cutting a word in half. */
+        private fun startsAfterPause(): Boolean {
+            val latest = tokens.lastOrNull() ?: return false
+            val first = threshold?.let { speechFrom(heard, it, loudNeeded = 3) }?.first ?: return false
+            return first * SLICE >= toSample(latest.endCs) + PAUSE_SLICES * SLICE
+        }
+
         private fun overlapStart(fresh: Int, reach: Reach): Int {
             val latest = tokens.lastOrNull()
             if (latest == null) {
@@ -499,11 +506,14 @@ object LiveTranscriber {
             val shifted = rawTokens.map { it.copy(startCs = it.startCs + offset, endCs = it.endCs + offset) }
             val previousExtra = extra
             extra = null
-            if (pass.purpose is Purpose.NewSpeech && tokens.isNotEmpty()) {
-                // Speech without words is rare but happens. Only believe it if a different cut gives none either.
-                withoutOverlap = shifted.isEmpty() && !withoutOverlap
-                if (shifted.isEmpty()) {
-                    if (!withoutOverlap) heard = pass.heard
+            if (pass.purpose is Purpose.NewSpeech) {
+                val triedAlone = withoutOverlap
+                val farthest = pass.start <= beginning() || retries >= MAX_RETRIES
+                withoutOverlap = shifted.isEmpty() && !triedAlone && farthest && startsAfterPause()
+                if (withoutOverlap) return
+                if (shifted.isEmpty() && triedAlone) { // It was only a noise.
+                    heard = pass.heard
+                    retries = 0
                     return
                 }
             }
@@ -565,6 +575,10 @@ object LiveTranscriber {
             val all = tokens.size
             val lastTry = retries >= MAX_RETRIES
             val latest = tokens.lastOrNull()?.endCs ?: return 0 to 0
+            if (later.isEmpty()) {
+                val enough = whole || lastTry || latest + MAX_REPEAT_CS <= offset
+                return if (enough) all to 0 else null
+            }
             if (latest <= offset) return all to 0
 
             val (keep, skip) = if (whole) {
