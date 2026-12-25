@@ -1,6 +1,6 @@
 import UIKit
 
-/// Emoji inside this keyboard. iOS has no way to open Apple's emoji keyboard directly.
+/// Emoji inside this keyboard, for when Apple's emoji keyboard can't be opened.
 final class EmojiPanelView: UIView {
     struct Actions {
         var insert: (String) -> Void = { _ in }
@@ -41,7 +41,7 @@ final class EmojiPanelView: UIView {
         super.init(frame: .zero)
 
         let recent = history.frequent.map { Emoji(text: $0, hasSkinTones: false) }
-        sections = (recent.isEmpty ? [] : [(.recent, recent)]) + catalog.sections
+        sections = [(.recent, recent)] + catalog.sections
 
         collection.backgroundColor = .clear
         collection.showsHorizontalScrollIndicator = false

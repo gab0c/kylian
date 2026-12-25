@@ -267,6 +267,17 @@ final class EmojiTests: XCTestCase {
         }
     }
 
+    func testHasRecentsFromTheStart() {
+        var history = EmojiHistory()
+        XCTAssertEqual(history.frequent.first, "😂")
+        let all = Set(catalog.sections.flatMap(\.emoji).map(\.text))
+        XCTAssertEqual(history.frequent.filter { !all.contains($0) }, [])
+        history.use("👍🏽")
+        XCTAssertEqual(history.frequent.first, "👍🏽")
+        XCTAssertFalse(history.frequent.contains("👍"))
+        XCTAssertEqual(Set(history.frequent).count, history.frequent.count)
+    }
+
     func testRemembersWhatIsUsed() {
         var history = EmojiHistory()
         ["😀", "🎉", "🎉", "👋🏽"].forEach { history.use($0) }

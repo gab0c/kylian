@@ -73,8 +73,8 @@ final class KeyboardViewModel {
     let typist = Typist()
 
     @ObservationIgnored var onAdvanceKeyboard: () -> Void = {}
-    /// Switches to Apple's emoji keyboard. False when iOS would open another keyboard instead.
-    @ObservationIgnored var onOpenAppleEmoji: () -> Bool = { false }
+    /// Switches to Apple's emoji keyboard. False when that isn't possible here.
+    @ObservationIgnored var onOpenAppleEmoji: () async -> Bool = { false }
     @ObservationIgnored var onMoveCursor: (Int) -> Void = { _ in }
     @ObservationIgnored var onKeyDown: () -> Void = {}
 
@@ -95,6 +95,7 @@ final class KeyboardViewModel {
     private var fixExpiry: Task<Void, Never>?
     private var correctorLanguages: [String] = []
     private var emojiCatalog: EmojiCatalog?
+    private var openingEmoji: Task<Void, Never>?
 
     init() {
         configureRecorder()
@@ -143,6 +144,7 @@ final class KeyboardViewModel {
 
     func handleDisappear() {
         cancel(silently: true)
+        openingEmoji?.cancel()
         // The user may have closed the keyboard right after fixing a word. Offer it next time.
         if let watched { _ = fixes.add(findFixes(in: watched)) }
         stopWatching()
@@ -334,7 +336,10 @@ final class KeyboardViewModel {
     // MARK: - Emoji
 
     private func openEmoji() {
-        if !onOpenAppleEmoji() { showsEmoji = true }
+        openingEmoji?.cancel()
+        openingEmoji = Task {
+            if await !onOpenAppleEmoji(), !Task.isCancelled { showsEmoji = true }
+        }
     }
 
     func makeEmojiPanel() -> EmojiPanelView {

@@ -123,6 +123,7 @@ The backend must remain platform-neutral. Do not add macOS shortcut, Accessibili
 - Reach nodes through Tailscale Serve, with the backend still bound to loopback. There are no accounts.
 - AI Compose on iOS uses the first entry in the list that can write. "This iPhone" writes with Apple's model and its own prompt, in `Composer.swift`; test changes to that prompt against the real model.
 - Apple's keyboard can't be embedded, so `KylianKeyboard/Keys` copies its layout from measurements. Compare changes with screenshots of the real one.
+- `AppleEmojiKeyboard.swift` opens Apple's emoji keyboard through the globe key's menu, using positions measured on one version of iOS. For a new major version, measure `GlobeMenu` again before raising `GlobeMenu.measuredOn`; a wrong position opens another keyboard.
 - iOS records inside the keyboard with a hidden web view. Never replace that with a switch to the app, except as a fallback.
 
 ### Shared contract

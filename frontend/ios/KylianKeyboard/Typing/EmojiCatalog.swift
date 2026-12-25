@@ -115,6 +115,9 @@ struct EmojiHistory: Codable, Equatable {
     private(set) var tones: [String: String] = [:]
 
     static let limit = 32
+    /// What Apple's keyboard starts with as well, until the user has favourites.
+    private static let starters = "😂 ❤️ 😍 😒 👌 ☺️ 😊 😘 😭 😩 💕 😔 😏 😁 😳 👍 ✌️ 😉 😌 💁 🙈 😎 🎶 👀 😑 😴 😄 😜 😋 👏"
+        .split(separator: " ").map(String.init)
 
     mutating func use(_ text: String, of emoji: Emoji? = nil) {
         // Everything else fades a little, so old favourites make room.
@@ -129,6 +132,9 @@ struct EmojiHistory: Codable, Equatable {
     }
 
     var frequent: [String] {
-        scores.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(Self.limit).map(\.key)
+        let used = scores.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(Self.limit).map(\.key)
+        // With a skin tone it is still the same emoji.
+        let known = Set(scores.keys.map { Emoji.removingTone(from: $0) })
+        return Array((used + Self.starters.filter { !known.contains(Emoji.removingTone(from: $0)) }).prefix(Self.limit))
     }
 }

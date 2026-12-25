@@ -107,20 +107,12 @@ final class KeyboardViewController: UIInputViewController {
         )
     }
 
-    /// A keyboard can't open another one by name, only "the next one", and iOS then prefers one
-    /// with letters. So Apple's emoji keyboard is next only when it is the only other one.
-    private var isAppleEmojiNext: Bool {
-        let languages = UITextInputMode.activeInputModes.compactMap(\.primaryLanguage).filter { $0 != "dictation" }
-        return languages.count == 2 && languages.contains("emoji")
-    }
-
     private func connectModel() {
         model.typist.target = self
         model.onAdvanceKeyboard = { [weak self] in self?.advanceToNextInputMode() }
         model.onOpenAppleEmoji = { [weak self] in
-            guard let self, isAppleEmojiNext else { return false }
-            advanceToNextInputMode()
-            return true
+            guard let self else { return false }
+            return await AppleEmojiKeyboard.open(from: self, isPortrait: model.metrics == .portrait)
         }
         model.onMoveCursor = { [weak self] in self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: $0) }
         model.onKeyDown = { UIDevice.current.playInputClick() }

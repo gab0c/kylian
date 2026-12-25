@@ -136,7 +136,9 @@ The row above the keys has, from left to right:
 - **AI Compose** (sparkles): say what you want written, such as "tell Sam I'm running late".
 - **Dictate** (microphone): types what you say.
 
-Hold either round button to open the emoji. Kylian has its own emoji panel, because iOS only lets a keyboard switch to "the next one", and it prefers one with letters. If Kylian and Emoji are the only keyboards in Settings → General → Keyboard → Keyboards, Kylian opens Apple's emoji keyboard instead, and its ABC key brings you back. Settings → Keyboard Buttons can change each one to undo, next profile, next keyboard, or nothing.
+The emoji key, or holding either round button, opens Apple's emoji keyboard with your own recents, and its ABC key brings you back. Emoji has to be one of the keyboards in Settings → General → Keyboard → Keyboards. Kylian shows its own emoji panel when it can't open Apple's: in landscape, in fields made for numbers, and on versions of iOS other than 27 unless Kylian and Emoji are your only keyboards. iOS doesn't share your recents with other keyboards, so that panel keeps its own.
+
+Settings → Keyboard Buttons can change each one to undo, next profile, next keyboard, or nothing.
 
 AI Compose uses the first entry in your list that can write. A computer needs [Ollama running and `[rewrite].enabled` on](#one-time-local-setup). The iPhone uses the model in Apple Intelligence, which needs iOS 26 and an iPhone 15 Pro or later with Apple Intelligence turned on, and also works when **This iPhone** is off. If nothing can write, Kylian types your words as you said them.
 
