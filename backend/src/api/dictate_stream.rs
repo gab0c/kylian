@@ -11,6 +11,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use url::Url;
+use uuid::Uuid;
 
 use crate::{
     api::{
@@ -18,7 +19,7 @@ use crate::{
         models::{ClientMetadata, DictateResponse},
     },
     audio::{pcm::SAMPLE_RATE, UploadedAudio},
-    errors::{ApiError, AudioError, ErrorBody},
+    errors::{ApiError, AudioError, ErrorBody, HistoryError},
     transcription::LiveTranscription,
     AppState,
 };
@@ -273,8 +274,10 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         size_bytes: WAV_HEADER_BYTES as u64 + data_bytes,
     };
 
+    let id = Uuid::new_v4();
     let mut finalize = Box::pin(finalize_dictation(
         &state,
+        id,
         validated,
         upload,
         live,
@@ -283,7 +286,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
 
     let result = loop {
         tokio::select! {
-            result = finalize.as_mut() => break result,
+            result = finalize.as_mut() => break Some(result),
             changed = async {
                 match previews.as_mut() {
                     Some(rx) => rx.changed().await,
@@ -298,7 +301,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                     if !text.is_empty()
                         && send_json(&mut socket, &ServerMessage::Partial { text }).await.is_err()
                     {
-                        return;
+                        break None;
                     }
                 } else {
                     previews = None;
@@ -309,12 +312,22 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Text(text))) => {
                     if matches!(serde_json::from_str::<ClientMessage>(&text), Ok(ClientMessage::Cancel)) {
-                        return;
+                        break None;
                     }
                 }
-                _ => return,
+                _ => break None,
             }
         }
+    };
+
+    drop(finalize);
+    let Some(result) = result else {
+        // The transcript may already be in history, where a cancelled dictation does not belong.
+        match state.history.delete(id).await {
+            Ok(_) | Err(HistoryError::Disabled) => {}
+            Err(_) => tracing::warn!("A cancelled dictation could not be removed from history"),
+        }
+        return;
     };
 
     match result {

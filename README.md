@@ -469,7 +469,7 @@ Cleanup outcomes:
 
 For AI Compose, a successful response has `mode: "ai_compose"`, `cleanup_status: "skipped"`, `compose_status: "applied"`, and the generated result in `final_text`. If composition fails after transcription, the response still returns HTTP 200 with an empty `final_text`, `compose_status: "failed"`, a safe `compose_error_code`, and the saved job `id`; clients must not insert the raw request.
 
-`pending` may appear in history while processing is in progress. `unknown` is reserved for ambiguous records migrated from the pre-Milestone-1 schema.
+`pending` may appear in history while processing is in progress. If the client disconnects during composition, the job becomes `failed` and keeps its transcript, so it can be regenerated. Cancelling or closing `GET /v1/dictate/stream` removes it instead. `unknown` is reserved for ambiguous records migrated from the pre-Milestone-1 schema.
 
 ### `GET /v1/dictate/stream`
 

@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    io::Cursor,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
@@ -7,7 +10,10 @@ use local_dictation_backend::{
     build_router,
     config::AppConfig,
     errors::{AudioError, HistoryError, RewriteError, TranscriptionError},
-    history::{DeliveryOutcome, DictationJob, HistoryPage, HistoryRepository, HistoryResult},
+    history::{
+        ComposeErrorCode, ComposeOutcome, DeliveryOutcome, DictationJob, HistoryPage,
+        HistoryRepository, HistoryResult,
+    },
     rewrite::RewriteEngine,
     transcription::{
         live::{SpeechDecoder, Token},
@@ -16,7 +22,10 @@ use local_dictation_backend::{
     AppState,
 };
 use serde_json::{json, Value};
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::TcpListener,
+    sync::{Notify, Semaphore},
+};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{
@@ -145,6 +154,28 @@ impl RewriteEngine for MockRewrite {
     }
 }
 
+/// Reports when AI Compose starts, and never finishes it.
+#[derive(Default)]
+struct EndlessCompose {
+    started: Notify,
+}
+
+#[async_trait]
+impl RewriteEngine for EndlessCompose {
+    async fn rewrite(
+        &self,
+        _raw_text: &str,
+        _profile: local_dictation_backend::profiles::Profile,
+    ) -> Result<String, RewriteError> {
+        Err(RewriteError::Failed)
+    }
+
+    async fn compose(&self, _request: &str) -> Result<String, RewriteError> {
+        self.started.notify_one();
+        std::future::pending().await
+    }
+}
+
 #[derive(Default)]
 struct MemoryHistory {
     jobs: Mutex<Vec<DictationJob>>,
@@ -192,8 +223,11 @@ impl HistoryRepository for MemoryHistory {
         Ok(Vec::new())
     }
 
-    async fn delete(&self, _id: Uuid) -> Result<bool, HistoryError> {
-        Ok(false)
+    async fn delete(&self, id: Uuid) -> Result<bool, HistoryError> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let before = jobs.len();
+        jobs.retain(|job| job.id != id);
+        Ok(jobs.len() < before)
     }
 
     async fn health(&self) -> Result<(), HistoryError> {
@@ -453,4 +487,100 @@ async fn rejects_audio_exceeding_configured_duration_limit() {
     assert_eq!(msg["type"], "error");
     assert_eq!(msg["error"]["code"], "audio_too_long");
     assert!(history.jobs.lock().unwrap().is_empty());
+}
+
+/// A backend whose AI Compose never finishes.
+async fn serve_endless_compose() -> (String, Arc<MemoryHistory>, Arc<EndlessCompose>) {
+    let history = Arc::new(MemoryHistory::default());
+    let rewrite = Arc::new(EndlessCompose::default());
+    let mut state = test_state(AppConfig::default(), false);
+    state.history = history.clone();
+    state.rewrite = rewrite.clone();
+    (serve(state).await, history, rewrite)
+}
+
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{what}");
+}
+
+#[tokio::test]
+async fn cancel_or_disconnect_during_ai_compose_leaves_no_history() {
+    for cancel in [true, false] {
+        let (url, history, rewrite) = serve_endless_compose().await;
+        let (mut ws, _) = connect_async(&url).await.unwrap();
+        for message in [
+            Message::Text(json!({ "type": "start", "mode": "ai_compose" }).to_string()),
+            Message::Binary(spoken_phrase_pcm()),
+            Message::Text(json!({ "type": "stop" }).to_string()),
+        ] {
+            ws.send(message).await.unwrap();
+        }
+        rewrite.started.notified().await;
+        assert_eq!(history.jobs.lock().unwrap().len(), 1);
+
+        if cancel {
+            ws.send(Message::Text(json!({ "type": "cancel" }).to_string()))
+                .await
+                .unwrap();
+        } else {
+            drop(ws);
+        }
+        eventually("the history entry should be gone", || {
+            history.jobs.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+}
+
+/// `POST /v1/dictate` can't tell a user who cancels from a connection that fails, so it keeps the
+/// transcript.
+#[tokio::test]
+async fn a_lost_upload_client_during_ai_compose_leaves_a_failed_job_with_its_transcript() {
+    let (url, history, rewrite) = serve_endless_compose().await;
+    let url = url
+        .replace("ws://", "http://")
+        .replace("/v1/dictate/stream", "/v1/dictate");
+    let mut wav = Cursor::new(Vec::new());
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    hound::WavWriter::new(&mut wav, spec)
+        .unwrap()
+        .finalize()
+        .unwrap();
+    let mut body = b"--b\r\nContent-Disposition: form-data; name=\"mode\"\r\n\r\nai_compose\r\n--b\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".to_vec();
+    body.extend(wav.into_inner());
+    body.extend(b"\r\n--b--\r\n");
+    let request = tokio::spawn(
+        reqwest::Client::new()
+            .post(url)
+            .header("Content-Type", "multipart/form-data; boundary=b")
+            .body(body)
+            .send(),
+    );
+    rewrite.started.notified().await;
+    assert_eq!(
+        history.jobs.lock().unwrap()[0].compose,
+        Some(ComposeOutcome::Pending)
+    );
+
+    request.abort();
+    eventually("the job should be marked as failed", || {
+        history.jobs.lock().unwrap()[0].compose
+            == Some(ComposeOutcome::Failed(ComposeErrorCode::ComposeFailed))
+    })
+    .await;
+    assert_eq!(
+        history.jobs.lock().unwrap()[0].raw_text,
+        "Fallback Batch Transcript"
+    );
 }

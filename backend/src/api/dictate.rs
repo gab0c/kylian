@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     extract::{multipart::MultipartRejection, Multipart, State},
@@ -15,7 +15,8 @@ use crate::{
     config::{validate_language, validate_ollama_model},
     errors::{ApiError, AudioError, HistoryError, TranscriptionError},
     history::{
-        CleanupOutcome, ComposeOutcome, DeliveryStatus, DictationJob, DictationMode, Timings,
+        CleanupOutcome, ComposeErrorCode, ComposeOutcome, DeliveryStatus, DictationJob,
+        DictationMode, HistoryRepository, Timings,
     },
     profiles::Profile,
     transcription::{LiveTranscription, TranscriptionResult},
@@ -64,9 +65,54 @@ pub async fn dictate(
     let mut form = parse_multipart(multipart, &state, &vocabulary).await?;
     let validated = validate_params(&state, form.params)?;
     let upload = form.audio.take().ok_or(ApiError::MissingAudio)?;
-    let response =
-        finalize_dictation(&state, validated, upload, form.live.take(), &vocabulary).await?;
+    let response = finalize_dictation(
+        &state,
+        Uuid::new_v4(),
+        validated,
+        upload,
+        form.live.take(),
+        &vocabulary,
+    )
+    .await?;
     Ok(Json(response))
+}
+
+/// Marks an AI Compose job as failed if its request is dropped while the text is still being
+/// composed, which is what happens when the client goes away. Without this it would stay pending
+/// forever. The transcript is kept, so the job can be regenerated.
+struct FailIfAbandoned {
+    history: Arc<dyn HistoryRepository>,
+    job: Option<DictationJob>,
+}
+
+impl FailIfAbandoned {
+    fn new(history: Arc<dyn HistoryRepository>, mut job: DictationJob) -> Self {
+        job.compose = Some(ComposeOutcome::Failed(ComposeErrorCode::ComposeFailed));
+        Self {
+            history,
+            job: Some(job),
+        }
+    }
+
+    fn finished(mut self) {
+        self.job = None;
+    }
+}
+
+impl Drop for FailIfAbandoned {
+    fn drop(&mut self) {
+        let Some(job) = self.job.take() else {
+            return;
+        };
+        let history = Arc::clone(&self.history);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if history.update_processing(&job).await.is_err() {
+                    tracing::warn!("An abandoned AI Compose job is still marked as pending");
+                }
+            });
+        }
+    }
 }
 
 pub(crate) async fn snapshot_vocabulary(state: &AppState) -> Vec<String> {
@@ -131,8 +177,11 @@ pub(crate) fn validate_params(
     })
 }
 
+/// Transcribes and processes one recording. `id` is the new job's, which a caller that gives up on
+/// this needs to remove the job from history.
 pub(crate) async fn finalize_dictation(
     state: &AppState,
+    id: Uuid,
     validated: ValidatedDictation,
     upload: UploadedAudio,
     live: Option<LiveTranscription>,
@@ -168,7 +217,6 @@ pub(crate) async fn finalize_dictation(
     }
     let transcription_ms = elapsed_ms(transcription_start);
 
-    let id = Uuid::new_v4();
     let mut job = DictationJob {
         id,
         created_at: Utc::now(),
@@ -230,11 +278,13 @@ pub(crate) async fn finalize_dictation(
             job.timings.rewrite_ms = elapsed_ms(cleanup_start);
         }
         DictationMode::AiCompose => {
-            match state
+            let unfinished = FailIfAbandoned::new(state.history.clone(), job.clone());
+            let composed = state
                 .rewrite
                 .compose_with_model(&job.raw_text, validated.model.as_deref())
-                .await
-            {
+                .await;
+            unfinished.finished();
+            match composed {
                 Ok(composed) => {
                     job.final_text = composed;
                     job.compose = Some(ComposeOutcome::Applied);
