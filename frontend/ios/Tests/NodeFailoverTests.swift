@@ -4,11 +4,13 @@ import XCTest
 private let mac = TranscriptionNode(name: "Mac", address: "https://mac.example.ts.net")
 private let homelab = TranscriptionNode(name: "Homelab", address: "https://homelab.example.ts.net")
 private let laptop = TranscriptionNode(name: "Laptop", address: "https://laptop.example.ts.net")
+private let phone = TranscriptionNode.thisDevice
 private let speech = Data(repeating: 7, count: 200_000)
 
 /// Computers that can be switched off, and that report the audio they were given.
 private actor Fleet: NodeTransport {
     var down: Set<String> = []
+    var phoneNeedsDownload = false
     var delays: [String: Duration] = [:]
     var refusesStreams = false
     var hangsOnFinish: Set<String> = []
@@ -22,6 +24,7 @@ private actor Fleet: NodeTransport {
 
     func status(of node: TranscriptionNode) async -> NodeStatus {
         checks.append(node.name)
+        if node.kind == .thisDevice, phoneNeedsDownload { return .needsDownload }
         if let delay = delays[node.name] { try? await Task.sleep(for: delay) }
         guard !down.contains(node.name) else { return .unreachable("off") }
         return .ready(HealthResponse(
@@ -259,18 +262,78 @@ final class NodeFailoverTests: XCTestCase {
         }
     }
 
+    // MARK: This iPhone
+
+    func testAComputerTakesOverUntilThePhoneHasItsModel() async throws {
+        await fleet.set { $0.phoneNeedsDownload = true }
+        let session = session([phone, mac])
+        await session.open()
+        await speak(into: session)
+        let response = try await session.finish()
+        XCTAssertEqual(response.nodeName, "Mac")
+    }
+
+    func testThePhoneTakesOverWhenNoComputerAnswers() async throws {
+        await fleet.set { $0.down = ["Mac"] }
+        let session = session([mac, phone])
+        await session.open()
+        await speak(into: session)
+        let response = try await session.finish()
+        XCTAssertEqual(response.nodeName, "This iPhone")
+    }
+
+    func testAsksForTheModelWhenThePhoneIsTheOnlyNode() async {
+        await fleet.set { $0.phoneNeedsDownload = true }
+        let session = session([phone])
+        await session.open()
+        await speak(into: session)
+        do {
+            _ = try await session.finish()
+            XCTFail("Expected an error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Open Kylian to download the speech model")
+        }
+    }
+
     // MARK: Saved nodes
+
+    @MainActor
+    func testAddsThePhoneToAListSavedBeforeItCouldTranscribe() throws {
+        let suite = "KylianTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data("""
+        [{"id":"7B6F8F5E-3C1D-4D55-9C1B-2D6E0B6E3A11","name":"Homelab",
+          "address":"https://homelab.example.ts.net","token":"secret","isEnabled":true}]
+        """.utf8), forKey: "pf.nodes")
+
+        let nodes = SharedStore.loadNodes(from: defaults, defaultAddress: nil, deviceCanTranscribe: true)
+        XCTAssertEqual(nodes.map(\.displayName), ["This iPhone", "Homelab"])
+        XCTAssertEqual(nodes.map(\.isUsable), [true, true])
+        XCTAssertEqual(nodes.last?.token, "secret")
+
+        let older = SharedStore.loadNodes(from: defaults, defaultAddress: nil, deviceCanTranscribe: false)
+        XCTAssertEqual(older.map(\.displayName), ["Homelab"])
+
+        // Where the user puts it, and whether it is on, has to survive.
+        var moved = Array(nodes.reversed())
+        moved[1].isEnabled = false
+        moved[1].language = "fr_FR"
+        defaults.set(try JSONEncoder().encode(moved), forKey: "pf.nodes")
+        let saved = SharedStore.loadNodes(from: defaults, defaultAddress: nil, deviceCanTranscribe: true)
+        XCTAssertEqual(saved, moved)
+    }
 
     @MainActor
     func testMovesTheOldSingleAddressIntoTheList() throws {
         let suite = "KylianTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertEqual(SharedStore.loadNodes(from: defaults, defaultAddress: nil), [])
+        XCTAssertEqual(SharedStore.loadNodes(from: defaults, defaultAddress: nil, deviceCanTranscribe: false), [])
 
         defaults.set("https://homelab.example.ts.net:8449", forKey: "pf.serverURL")
         defaults.set("secret", forKey: "pf.apiToken")
-        let nodes = SharedStore.loadNodes(from: defaults, defaultAddress: nil)
+        let nodes = SharedStore.loadNodes(from: defaults, defaultAddress: nil, deviceCanTranscribe: false)
         XCTAssertEqual(nodes.map(\.address), ["https://homelab.example.ts.net:8449"])
         XCTAssertEqual(nodes.map(\.token), ["secret"])
         XCTAssertEqual(nodes.first?.displayName, "homelab")

@@ -206,7 +206,8 @@ fn collapse_stutters(text: &str) -> String {
         }
         if let Some(before) = previous {
             let gap = &text[before.end()..word.start()];
-            if gap.chars().all(char::is_whitespace)
+            // A line break between them was asked for, so those are not a stutter.
+            if gap.chars().all(|ch| ch.is_whitespace() && ch != '\n')
                 && repeats(before.as_str(), word.as_str())
                 && !ALLOWED_DOUBLES
                     .iter()

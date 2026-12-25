@@ -77,7 +77,7 @@ public enum OnDeviceSpeech {
             throw ParakeetError.onDeviceFailed("unsupported language")
         }
         guard await isInstalled(locale) else { throw ParakeetError.modelNotDownloaded }
-        return try await OnDeviceStream(transcriber: transcriber(for: locale), language: locale.identifier, options: options)
+        return try await OnDeviceStream(transcriber: transcriber(for: locale), locale: locale, options: options)
     }
 
     @available(iOS 26, *)
@@ -125,7 +125,7 @@ private final class OnDeviceStream: NodeStream {
         var failure: Error?
     }
 
-    private let language: String
+    private let locale: Locale
     private let options: DictationOptions
     private let analyzer: SpeechAnalyzer
     private let input: AsyncStream<AnalyzerInput>.Continuation
@@ -135,8 +135,8 @@ private final class OnDeviceStream: NodeStream {
     private let outcomeInput: AsyncThrowingStream<String, Error>.Continuation
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(transcriber: SpeechTranscriber, language: String, options: DictationOptions) async throws {
-        self.language = language
+    init(transcriber: SpeechTranscriber, locale: Locale, options: DictationOptions) async throws {
+        self.locale = locale
         self.options = options
         analyzer = SpeechAnalyzer(modules: [transcriber], options: OnDeviceSpeech.analyzerOptions)
         let (audio, input) = AsyncStream<AnalyzerInput>.makeStream()
@@ -202,14 +202,15 @@ private final class OnDeviceStream: NodeStream {
 
         for try await raw in outcome {
             let rawText = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isEnglish = locale.language.languageCode == .english
             let elapsed = started.duration(to: .now) / .milliseconds(1)
             return TranscriptionResponse(
-                text: TranscriptCleanup.clean(rawText, options: options),
+                text: TranscriptCleanup.clean(rawText, options: options, isEnglish: isEnglish),
                 rawText: rawText,
                 durationSeconds: seconds,
                 inferenceMs: elapsed,
                 totalMs: elapsed,
-                model: language,
+                model: locale.identifier,
                 mode: options.mode.rawValue
             )
         }

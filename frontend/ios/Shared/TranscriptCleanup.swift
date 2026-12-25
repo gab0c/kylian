@@ -43,15 +43,19 @@ public enum TranscriptCleanup {
     private static let startBullet = pattern(#"(?i)(^|\n|[.!?][ \t]+)bullet\b(\s*[:,.-]?[ \t]*)"#)
     private static let sentenceStart = pattern(#"(^|[.!?]\s+|\n|-\s+)([a-z])"#)
 
-    public static func clean(_ rawText: String, options: DictationOptions) -> String {
+    /// - Parameter isEnglish: what counts as a filler or a stutter is only known for English.
+    ///   "Um" is a word in Portuguese and German, and French says "nous nous" on purpose.
+    public static func clean(_ rawText: String, options: DictationOptions, isEnglish: Bool = true) -> String {
         var text = trim(rawText)
         guard !text.isEmpty else { return text }
 
         text = replace(newParagraph, in: text, with: "\n\n")
         text = replace(newLine, in: text, with: "\n")
         text = applySpokenPunctuation(text)
-        text = removeFillers(text)
-        text = collapseStutters(text)
+        if isEnglish {
+            text = removeFillers(text)
+            text = collapseStutters(text)
+        }
         text = formatBullets(text)
         text = replace(sentenceStart, in: text) { match, source in
             source.substring(with: match.range(at: 1)) + source.substring(with: match.range(at: 2)).uppercased()
@@ -113,7 +117,9 @@ public enum TranscriptCleanup {
                 previous = nil
                 continue
             }
-            if let before = previous, scalars[before.upperBound..<start].allSatisfy(\.properties.isWhitespace) {
+            // A line break between them was asked for, so those are not a stutter.
+            if let before = previous,
+               scalars[before.upperBound..<start].allSatisfy({ $0.properties.isWhitespace && $0 != "\n" }) {
                 // Both words are ASCII, so whole-character comparisons are safe.
                 let first = string(scalars[before]).lowercased()
                 let second = string(scalars[start..<end]).lowercased()

@@ -45,6 +45,17 @@ final class TranscriptCleanupTests: XCTestCase {
         XCTAssertEqual(skippedStyles, ["raw"], "The iPhone has every style except raw")
     }
 
+    func testKeepsWordsThatOnlyLookLikeFillersInOtherLanguages() {
+        func clean(_ text: String) -> String {
+            TranscriptCleanup.clean(text, options: DictationOptions(
+                mode: .formal, dictionary: [], context: nil, smartSpacing: true
+            ), isEnglish: false)
+        }
+        XCTAssertEqual(clean("Eu tenho um carro."), "Eu tenho um carro.")
+        XCTAssertEqual(clean("Wir treffen uns um acht."), "Wir treffen uns um acht.")
+        XCTAssertEqual(clean("Nous nous sommes vus."), "Nous nous sommes vus.")
+    }
+
     /// The node cuts the context before its cleanup, so the fixture can't cover this.
     func testOnlyTheLast1000CharactersOfContextCount() {
         func clean(spaces: Int) -> String {

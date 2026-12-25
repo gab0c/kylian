@@ -294,11 +294,11 @@
     "expected": "The plan"
   },
   {
-    "name": "stutter across a line",
+    "name": "the same word after a line break is not a stutter",
     "style": "formal", "context": null, "smart_spacing": true,
     "dictionary": [],
     "raw": "stop\nstop there",
-    "expected": "Stop there"
+    "expected": "Stop\nStop there"
   },
   {
     "name": "stutter with punctuation between",
@@ -1167,5 +1167,19 @@
     "dictionary": [{"spoken": "flow", "replacement": "Hello World", "case_sensitive": false}],
     "raw": "Hello flow",
     "expected": " Hello Hello World"
+  },
+  {
+    "name": "a word on both sides of a requested paragraph is not a stutter",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Call Alex. New paragraph. Alex will join.",
+    "expected": "Call Alex\n\nAlex will join."
+  },
+  {
+    "name": "a word on both sides of a requested line is not a stutter",
+    "style": "formal", "context": null, "smart_spacing": true,
+    "dictionary": [],
+    "raw": "Buy milk new line milk is for Sam.",
+    "expected": "Buy milk\nMilk is for Sam."
   }
 ]
