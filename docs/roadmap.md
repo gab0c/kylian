@@ -32,8 +32,13 @@ Each stage should leave something worth using on its own. Sizes are relative: S,
       iPhone 17 the text arrives about 0.1 s after speech ends, using at most 32 MB of memory.
 - [x] Add "This iPhone" to the node list. It is first by default, because it is the fastest and
       works offline. It needs iOS 26 and an iPhone 12 or later.
-- [ ] Compare it with Parakeet on your own voice. If Parakeet wins, it can probably run in the
-      keyboard too, on phones with the larger 177 MB limit, as an optional 480 to 630 MB download. (L)
+- [x] Add Parakeet Ultra as a second model on the phone: 25 languages, even mixed in one sentence.
+      In the keyboard of an iPhone 17 it peaks at 66 MB of the 185 MB limit. It is a 632 MB
+      download and needs an iPhone with 8 GB of memory.
+- [x] Let the user list the languages they speak, and prefer what knows all of them.
+- [x] Learn from corrected words, after asking.
+- [ ] Compare both models on real voices. So far only synthetic ones were tested. (S)
+- [ ] Measure what each model costs in battery. (S)
 
 ## 3. TestFlight
 

@@ -77,12 +77,12 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: (any UITextInput)?) {
         super.textDidChange(textInput)
         readField()
-        model.typist.textChanged()
+        model.textChanged()
     }
 
     override func selectionDidChange(_ textInput: (any UITextInput)?) {
         super.selectionDidChange(textInput)
-        model.typist.textChanged()
+        model.textChanged()
     }
 
     override func didReceiveMemoryWarning() {

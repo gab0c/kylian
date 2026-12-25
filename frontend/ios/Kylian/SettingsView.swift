@@ -20,7 +20,7 @@ struct SettingsView: View {
                             NodeRow(node: node)
                         }
                         .foregroundStyle(.primary)
-                        .deleteDisabled(node.kind == .thisDevice && OnDeviceSpeech.isSupported)
+                        .deleteDisabled(node.kind == .thisDevice && (OnDeviceSpeech.isSupported || PhoneParakeet.isSupported))
                     }
                     .onMove { store.nodes.move(fromOffsets: $0, toOffset: $1) }
                     .onDelete { store.nodes.remove(atOffsets: $0) }
@@ -35,7 +35,19 @@ struct SettingsView: View {
                         }
                     }
                 } footer: {
-                    Text("Kylian uses the first one that is ready, and moves down the list if it stops. Computers work anywhere while Tailscale is connected.")
+                    Text("Kylian uses the first one that is ready and knows your languages, and moves down the list if it stops. Computers work anywhere while Tailscale is connected.")
+                }
+
+                Section("Speech") {
+                    NavigationLink { LanguagesView() } label: {
+                        LabeledContent("Languages You Speak", value: SpokenLanguages.names(store.languages))
+                    }
+                    if let phone = store.nodes.first(where: { $0.kind == .thisDevice }) {
+                        Button { editedNode = phone } label: {
+                            LabeledContent("Speech Model on iPhone", value: phone.model.title)
+                        }
+                        .foregroundStyle(.primary)
+                    }
                 }
 
                 Section("Profile") {

@@ -10,6 +10,7 @@ private let speech = Data(repeating: 7, count: 200_000)
 /// Computers that can be switched off, and that report the audio they were given.
 private actor Fleet: NodeTransport {
     var down: Set<String> = []
+    var models: [String: String] = [:]
     var phoneNeedsDownload = false
     var delays: [String: Duration] = [:]
     var refusesStreams = false
@@ -29,7 +30,7 @@ private actor Fleet: NodeTransport {
         if let delay = delays[node.displayName] { try? await Task.sleep(for: delay) }
         guard !down.contains(node.displayName) else { return .unreachable("off") }
         return .ready(HealthResponse(
-            status: "ok", ready: true, model: "test", sampleRate: 16_000,
+            status: "ok", ready: true, model: models[node.displayName] ?? "test", sampleRate: 16_000,
             device: "test", authRequired: false, uptimeSeconds: 1
         ))
     }
@@ -147,6 +148,28 @@ final class NodeFailoverTests: XCTestCase {
         await fleet.set { $0.down = [] }
         let second = await directory.best(of: [mac, homelab])
         XCTAssertEqual([first, second], [homelab, mac])
+    }
+
+    /// An English-only model writes nonsense when it hears Portuguese.
+    func testPrefersANodeThatKnowsAllOfTheUsersLanguages() async {
+        await fleet.set { $0.models["Mac"] = "parakeet-small" }
+        var (small, standard) = (mac, homelab)
+        small.languages = ["en-CA", "pt-BR"]
+        standard.languages = small.languages
+        let directory = directory()
+        let first = await directory.best(of: [small, standard])
+        let again = await directory.best(of: [small, standard])
+        XCTAssertEqual([first, again], [standard, standard])
+
+        await fleet.set { $0.down = ["Homelab"] }
+        let onlyOne = await directory.best(of: [small, standard], ignoringRecentChecks: true)
+        XCTAssertEqual(onlyOne, small)
+
+        small.languages = ["en-CA"]
+        standard.languages = small.languages
+        await fleet.set { $0.down = [] }
+        let english = await directory.best(of: [small, standard])
+        XCTAssertEqual(english, small)
     }
 
     func testRecentChecksAreReused() async {
@@ -342,7 +365,7 @@ final class NodeFailoverTests: XCTestCase {
         // Where the user puts it, and whether it is on, has to survive.
         var moved = Array(nodes.reversed())
         moved[1].isEnabled = false
-        moved[1].language = "fr_FR"
+        moved[1].model = .parakeet
         defaults.set(try JSONEncoder().encode(moved), forKey: "pf.nodes")
         let saved = SharedStore.loadNodes(from: defaults, defaultAddress: nil, deviceCanTranscribe: true)
         XCTAssertEqual(saved, moved)

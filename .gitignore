@@ -14,3 +14,6 @@
 /frontend/ios/Config/Local.xcconfig
 /frontend/ios/*.xcodeproj/
 /frontend/ios/build/
+/frontend/ios/Packages/*/.build/
+/frontend/ios/Packages/*/.swiftpm/
+/frontend/ios/Packages/*/Package.resolved

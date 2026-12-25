@@ -116,8 +116,10 @@ The backend must remain platform-neutral. Do not add macOS shortcut, Accessibili
 
 - A node is any computer running the backend. It must work on Linux, macOS, and Windows, so nothing it needs may be Apple-only.
 - The iOS app chooses between nodes, and owns its dictation history and personal dictionary, so nodes stay interchangeable. The macOS, Linux, and Android clients each use one backend, which keeps their history and vocabulary.
-- The order of the node list is its priority. The iOS app keeps all of a dictation's audio in memory until it has a transcript, so any node can take over.
-- "This iPhone" in that list is not a node. It is an iOS feature that uses Apple's speech model, so it may be Apple-only. It must give the same text as a node: `backend/src/cleanup.rs` and `TranscriptCleanup.swift` share the fixture `backend/tests/fixtures/cleanup.json`.
+- The order of the node list is its priority. On iOS, an entry that knows more of the user's languages comes first, because a model writes nonsense for a language it doesn't know. The iOS app keeps all of a dictation's audio in memory until it has a transcript, so any node can take over.
+- "This iPhone" in that list is not a node. It is an iOS feature that uses Apple's speech model or Parakeet Ultra, so it may be Apple-only. It must give the same text as a node: `backend/src/cleanup.rs` and `TranscriptCleanup.swift` share the fixture `backend/tests/fixtures/cleanup.json`.
+- Parakeet on the iPhone runs inside the keyboard, where iOS stops anything that uses too much memory. `Packages/Parakeet` wraps the library, and `PhoneParakeet.swift` guards every load. The limit isn't enforced in the simulator, so test changes to either on a real iPhone, in the keyboard.
+- The iOS keyboard learns only words the user approved, only from corrections of misheard words, and only into the dictionary on the phone.
 - Reach nodes through Tailscale Serve, with the backend still bound to loopback. There are no accounts.
 - AI Compose on iOS uses the first entry in the list that can write. "This iPhone" writes with Apple's model and its own prompt, in `Composer.swift`; test changes to that prompt against the real model.
 - Apple's keyboard can't be embedded, so `KylianKeyboard/Keys` copies its layout from measurements. Compare changes with screenshots of the real one.
@@ -367,7 +369,7 @@ Unless the active milestone or user explicitly brings them into scope, do not im
 - Partial transcripts while speaking in clients other than Linux.
 - Native whisper bindings.
 - Production backend bundling.
-- Model download UI.
+- Model download UI in clients other than iOS.
 - Full onboarding.
 - Clients other than macOS, iOS, Linux, and Android.
 - Cloud sync.

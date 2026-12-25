@@ -35,8 +35,20 @@ format.
 The backend links [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), under the
 Apache License 2.0, which includes ONNX Runtime under the MIT License.
 
+## FluidAudio
+
+`frontend/ios/Packages/Parakeet` uses [FluidAudio](https://github.com/FluidInference/FluidAudio),
+under the Apache License 2.0.
+
 ## Speech models
 
 `scripts/download-speech-model.sh` downloads NVIDIA Parakeet models converted by
 the sherpa-onnx project. They are not part of this repository and have their own
 licenses, linked from NVIDIA's model cards.
+
+The iOS app can download Parakeet Ultra, which is
+[Moondream's fine-tune](https://huggingface.co/moondream/parakeet-ultra) of
+[NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
+converted to Core ML by FluidInference. It is licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and not part of this
+repository.

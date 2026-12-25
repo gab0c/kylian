@@ -189,6 +189,7 @@ public final class SharedStore {
 
     private enum Keys {
         static let nodes = "pf.nodes"
+        static let languages = "pf.languages"
         /// The single address older versions stored. Only read, to move it into `nodes`.
         static let legacyServerURL = "pf.serverURL"
         static let legacyAPIToken = "pf.apiToken"
@@ -202,6 +203,7 @@ public final class SharedStore {
         static let holdCompose = "pf.holdCompose"
         static let autoCorrect = "pf.autoCorrect"
         static let ignoredCorrections = "pf.ignoredCorrections"
+        static let declinedFixes = "pf.declinedFixes"
         static let emojiHistory = "pf.emojiHistory"
         static let dictionary = "pf.dictionary"
         static let history = "pf.history"
@@ -224,7 +226,16 @@ public final class SharedStore {
 
     /// The nodes a dictation may use, most preferred first.
     public var usableNodes: [TranscriptionNode] {
-        nodes.filter(\.isUsable)
+        nodes.filter(\.isUsable).map {
+            var node = $0
+            node.languages = languages
+            return node
+        }
+    }
+
+    /// What the user speaks, as identifiers such as "pt-BR", with the main one first.
+    public var languages: [String] {
+        didSet { if languages != oldValue { defaults.set(languages, forKey: Keys.languages) } }
     }
 
     public var mode: TranscriptionMode {
@@ -271,6 +282,12 @@ public final class SharedStore {
         set { defaults.set(Array(newValue.suffix(500)), forKey: Keys.ignoredCorrections) }
     }
 
+    /// Fixes to a dictation that the user didn't want Kylian to learn.
+    public var declinedFixes: [String] {
+        get { defaults.stringArray(forKey: Keys.declinedFixes) ?? [] }
+        set { defaults.set(Array(newValue.suffix(200)), forKey: Keys.declinedFixes) }
+    }
+
     /// Encoded by the keyboard, which is the only one that uses it.
     public var emojiHistory: Data? {
         get { defaults.data(forKey: Keys.emojiHistory) }
@@ -299,6 +316,7 @@ public final class SharedStore {
         }
 
         self.nodes = Self.loadNodes(from: defaults)
+        self.languages = Self.loadLanguages(from: defaults)
         self.mode = TranscriptionMode.fromLegacyRawValue(defaults.string(forKey: Keys.mode) ?? "")
         self.useStreamingWebSocket = defaults.object(forKey: Keys.useStreamingWebSocket) as? Bool ?? true
         self.smartSpacing = defaults.object(forKey: Keys.smartSpacing) as? Bool ?? true
@@ -337,6 +355,7 @@ public final class SharedStore {
     public func reload() {
         defaults.synchronize()
         nodes = Self.loadNodes(from: defaults)
+        languages = Self.loadLanguages(from: defaults)
         mode = TranscriptionMode.fromLegacyRawValue(defaults.string(forKey: Keys.mode) ?? "")
         useStreamingWebSocket = defaults.object(forKey: Keys.useStreamingWebSocket) as? Bool ?? true
         smartSpacing = defaults.object(forKey: Keys.smartSpacing) as? Bool ?? true
@@ -403,10 +422,20 @@ public final class SharedStore {
         defaults.string(forKey: key).flatMap(HoldAction.init) ?? .emoji
     }
 
+    static func loadLanguages(
+        from defaults: UserDefaults, ofPhone: [String] = SpokenLanguages.ofPhone
+    ) -> [String] {
+        if let saved = defaults.stringArray(forKey: Keys.languages), !saved.isEmpty { return saved }
+        // Older versions kept one language with the phone's own entry in the list of nodes.
+        struct OldNode: Decodable { let language: String? }
+        let old: [OldNode] = loadCodable(from: defaults, forKey: Keys.nodes) ?? []
+        return SpokenLanguages.unique(old.compactMap(\.language) + ofPhone)
+    }
+
     static func loadNodes(
         from defaults: UserDefaults,
         defaultAddress: String? = AppGroup.defaultServerURL,
-        deviceCanTranscribe: Bool = OnDeviceSpeech.isSupported
+        deviceCanTranscribe: Bool = OnDeviceSpeech.isSupported || PhoneParakeet.isSupported
     ) -> [TranscriptionNode] {
         var nodes = loadSavedNodes(from: defaults, defaultAddress: defaultAddress)
         if deviceCanTranscribe, !nodes.contains(where: { $0.kind == .thisDevice }) {

@@ -27,7 +27,8 @@ Implemented for Standard Dictation:
 - Native macOS shortcuts for Standard Dictation and AI Compose, selectable microphone input, recording, overlay, insertion, clipboard fallback, menu bar, preferences, profiles, and responsive history UI.
 - AI Compose with typed success/failure outcomes, raw-request recovery, local regeneration, built-in Standard profile selection, and linked history versions.
 - Live transcription of a recording in progress, with previews in the Linux client.
-- Transcription on the iPhone itself, inside the keyboard, with no node or connection.
+- Transcription on the iPhone itself, inside the keyboard, with no node or connection, and a choice of two speech models.
+- Dictation on the iPhone in several languages, even in one sentence, and a dictionary that learns from your corrections.
 - A full iOS keyboard with keys laid out like Apple's, and AI Compose on the phone or a computer.
 - Structured fatal errors and typed cleanup/delivery outcomes.
 - A repository-root development launcher for the backend and macOS app.
@@ -38,14 +39,14 @@ Explicitly deferred:
 - Profile-specific shortcuts, custom profiles, and vocabulary screens in the macOS and Linux clients.
 - Partial transcripts while speaking in the macOS, iOS, and Android clients.
 - Native whisper bindings.
-- Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
+- Production backend bundling, automatic backend lifecycle management, model downloads outside the iOS app, and full onboarding.
 - Windows and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
 - Audio persistence.
 
 ## Run a transcription node
 
-Your iPhone can [transcribe on its own](#transcribe-on-the-iphone), so a node is optional. It helps on iOS 25 and earlier, for languages Apple has no model for, and when you mix languages.
+Your iPhone can [transcribe on its own](#transcribe-on-the-iphone), so a node is optional. It helps on older iPhones, and for AI Compose without Apple Intelligence.
 
 A node is any computer that transcribes for your phone. It runs on the CPU, needs no GPU, and stores no audio or text.
 
@@ -83,7 +84,7 @@ tailscale serve --bg 8787
 
 Anyone your tailnet lets reach that machine can use the node. Add the `https://` address it prints under Settings → Where to Transcribe in the iOS app. The LocalWhisper app works with it too.
 
-You can add several nodes. The app uses the first one in your list that answers, such as a MacBook when it is open and a home server otherwise. If a node stops mid-dictation, the next one takes over with all the audio, so nothing needs repeating.
+You can add several nodes. The app uses the first one in your list that answers and knows [your languages](#languages), such as a MacBook when it is open and a home server otherwise. A `small` node only knows English, so it comes last if you also speak something else. If a node stops mid-dictation, the next one takes over with all the audio, so nothing needs repeating.
 
 A node uses the [in-process form of Parakeet](#parakeet). `LOCAL_DICTATION_THREADS` sets how many CPU threads to use. By default it is up to four.
 
@@ -101,14 +102,28 @@ Open Kylian once and allow the microphone. Then add the keyboard in Settings →
 
 ### Transcribe on the iPhone
 
-On iOS 26 and later, Kylian can use the speech model built into iOS. It appears as **This iPhone** in Settings → Where to Transcribe, first in the list. Your voice stays on the phone, and it works in airplane mode. If Kylian shows **Download**, tap it once to get the model from Apple.
+**This iPhone** is first in Settings → Where to Transcribe. Your voice stays on the phone, and it works in airplane mode. Drag it below your computers to use it only when none of them answers, or turn it off.
 
-- Drag **This iPhone** below your computers to use it only when none of them answers, or turn it off.
-- It listens for one language at a time: the iPhone's own, unless you choose another. Nodes detect the language themselves.
-- Your dictionary, styles, and spacing work the same as on a node.
-- It needs an iPhone 12 or later.
+Choose its model under Settings → Speech Model on iPhone:
 
-On an iPhone 17, text arrived about 0.1 seconds after 2 to 20 seconds of speech, and the keyboard used at most 32 MB of memory.
+| | Apple | Parakeet Ultra |
+| --- | --- | --- |
+| Languages | 24 on iOS 27, one at a time | 25 European, even mixed in one sentence |
+| Download | From Apple, if iOS doesn't have it yet | 632 MB |
+| Needs | iOS 26 and an iPhone 12 or later | iPhone 15 Pro, or any iPhone 16 or later |
+| Five seconds of speech, on an iPhone 17 | About 0.1 s | About 0.1 s |
+
+The first time you open the keyboard with Parakeet, iOS spends about 10 seconds getting it ready. Apple's model is used until then, and also if Parakeet can't run. Your dictionary, styles, and spacing work the same with both models and on a node.
+
+### Languages
+
+List the languages you speak under Settings → Languages You Speak. It starts with the ones your iPhone is set to. Kylian then prefers whatever knows all of them, and only removes English filler words such as "um" from English.
+
+If you mix languages in a sentence, use Parakeet Ultra or a `standard` node. Apple's model listens for up to three of your languages, but writes the whole dictation in one.
+
+### Teach it your words
+
+When you correct a word that Kylian got wrong, such as a name, the keyboard asks **Learn "Kylian"?** Tap the check mark to add it to your dictionary. From then on Kylian writes it your way, and Parakeet Ultra also listens for it. Kylian only asks when the new word sounds like the old one and isn't in the iPhone's spelling dictionary, so rewording a sentence doesn't teach it anything. Everything it learns stays on the phone, and you can edit it in the dictionary.
 
 ### Use the iPhone keyboard
 

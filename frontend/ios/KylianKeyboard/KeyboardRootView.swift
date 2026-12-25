@@ -35,6 +35,7 @@ struct KeyboardRootView: View {
             }
         }
         .onChange(of: model.phase) { if model.isPillExpanded { isMenuOpen = false } }
+        .onChange(of: model.suggestedFix) { isMenuOpen = false }
         .environment(\.colorScheme, model.isDark ? .dark : .light)
     }
 

@@ -11,6 +11,8 @@ public struct HealthResponse: Codable, Sendable {
     public var pingMs: Double = 0
     /// Absent on servers that only transcribe.
     public var components: Components?
+    /// What the phone's own model listens for. Computers don't say.
+    public var languages: [String]?
 
     public struct Components: Codable, Sendable {
         public let ollama: String?
@@ -18,6 +20,22 @@ public struct HealthResponse: Codable, Sendable {
 
     /// Whether this node has a language model for AI Compose.
     public var canCompose: Bool { components?.ollama == "ready" }
+
+    /// The languages out of `spoken` that it can't transcribe.
+    public func missing(of spoken: [String]) -> [String] {
+        guard let known = knownLanguages else { return [] }
+        return spoken.filter { !known.contains(SpokenLanguages.code($0)) }
+    }
+
+    /// Nil for a model that knows too many to list, or one Kylian knows nothing about.
+    private var knownLanguages: Set<String>? {
+        if let languages { return Set(languages.map(SpokenLanguages.code)) }
+        // A computer only gives the model's name, but that says enough for the ones Kylian
+        // installs: "parakeet-small" and whisper.cpp's "base.en" are English only.
+        let name = model.lowercased()
+        if name.range(of: #"parakeet-small|110m|0\.6b-v2|[.]en\b"#, options: .regularExpression) != nil { return ["en"] }
+        return name.contains("parakeet") ? PhoneParakeet.languages : nil
+    }
 
     enum CodingKeys: String, CodingKey {
         case status
@@ -28,11 +46,12 @@ public struct HealthResponse: Codable, Sendable {
         case authRequired = "auth_required"
         case uptimeSeconds = "uptime_seconds"
         case components
+        case languages
     }
 }
 
 public struct TranscriptionResponse: Codable, Sendable {
-    public let text: String
+    public private(set) var text: String
     public let rawText: String
     public let durationSeconds: Double
     public let inferenceMs: Double
@@ -55,9 +74,14 @@ public struct TranscriptionResponse: Codable, Sendable {
         self.mode = mode
     }
 
-    func from(_ node: TranscriptionNode) -> Self {
+    /// - Parameter options: what the node was asked for. Computers clean up as if everything was
+    ///   English, where "um" is not a word, so for other languages the phone does it again.
+    func from(_ node: TranscriptionNode, options: DictationOptions) -> Self {
         var copy = self
         copy.nodeName = node.displayName
+        if node.kind == .computer, !SpokenLanguages.isEnglish(rawText, spoken: node.languages) {
+            copy.text = TranscriptCleanup.clean(rawText, options: options, isEnglish: false)
+        }
         return copy
     }
 

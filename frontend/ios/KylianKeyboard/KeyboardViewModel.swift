@@ -55,6 +55,10 @@ final class KeyboardViewModel {
     private(set) var holdDictate = SharedStore.shared.holdDictate
     private(set) var holdCompose = SharedStore.shared.holdCompose
     private(set) var showsEmoji = false
+    /// Something dictation got wrong that Kylian could learn from.
+    private(set) var suggestedFix: DictationFix?
+    /// Whether iOS is compiling Parakeet, which it does once. Apple's model stands in meanwhile.
+    private(set) var isPreparingSpeech = false
     var hasFullAccess = false
 
     // What the text field asked for.
@@ -85,6 +89,10 @@ final class KeyboardViewModel {
     private var lastHealthCheckAt: Date?
     private var recordingStartedAt: Date?
     private var lastInsertion = ""
+    private var watched: WatchedDictation?
+    private var watching: Task<Void, Never>?
+    private var fixExpiry: Task<Void, Never>?
+    private var correctorLanguages: [String] = []
     private var emojiCatalog: EmojiCatalog?
 
     init() {
@@ -124,15 +132,28 @@ final class KeyboardViewModel {
         if hasFullAccess, store.prewarmWebView { recorder.prewarm() }
         // Text dictated in the app, when recording in the keyboard didn't work.
         if let text = store.consumePendingHandoffText() { insert(text) }
-        if hasFullAccess { refreshHealthIfNeeded() }
+        if let suggestedFix { offer(suggestedFix) }
+        Task { await PhoneParakeet.shared.setHidden(false) }
+        if hasFullAccess {
+            refreshHealthIfNeeded()
+            prepareSpeech()
+        }
     }
 
     func handleDisappear() {
         cancel(silently: true)
+        // The user may have closed the keyboard right after fixing a word. Offer it next time.
+        if let watched { suggestedFix = findFix(in: watched) ?? suggestedFix }
+        stopWatching()
+        fixExpiry?.cancel()
+        Task { await PhoneParakeet.shared.setHidden(true) }
     }
 
     func handleMemoryWarning() {
-        if phase == .idle { recorder.teardown() }
+        if phase == .idle {
+            recorder.teardown()
+            Task { await PhoneParakeet.shared.unload() }
+        }
         if !showsEmoji { emojiCatalog = nil }
     }
 
@@ -155,13 +176,13 @@ final class KeyboardViewModel {
             { [weak self] in
                 guard let self else { return }
                 action(typist)
-                forgetInsertion()
+                typed()
             }
         }
         return KeySurfaceView.Actions(
             character: { [weak self] character in
                 self?.typist.type(character)
-                self?.forgetInsertion()
+                self?.typed()
             },
             space: typing { $0.space() },
             newline: typing { $0.newline() },
@@ -180,6 +201,11 @@ final class KeyboardViewModel {
         )
     }
 
+    private func typed() {
+        forgetInsertion()
+        lookForFix()
+    }
+
     private func keyDown() {
         onKeyDown()
         HapticFeedback.keyTap()
@@ -187,13 +213,19 @@ final class KeyboardViewModel {
 
     private func prepareCorrector() {
         let store = SharedStore.shared
-        var corrector = typist.corrector ?? WordCorrector(speller: SystemSpeller())
+        if correctorLanguages != store.languages {
+            correctorLanguages = store.languages
+            typist.corrector = nil
+        }
+        // Also what the phone is set to, because that is what the user reads all day.
+        let speller = SystemSpeller(preferred: store.languages + Locale.preferredLanguages)
+        var corrector = typist.corrector ?? WordCorrector(speller: speller)
         corrector.knownWords.formUnion(store.ignoredCorrections)
         for entry in store.dictionary {
             corrector.knownWords.formUnion(entry.replacement.lowercased().split(separator: " ").map(String.init))
         }
         typist.corrector = corrector
-        typist.isEnglish = Locale.preferredLanguages.first?.hasPrefix("en") ?? true
+        typist.isEnglish = store.languages.first.map(SpokenLanguages.code) == "en"
     }
 
     /// The user's contacts and text replacements, from iOS.
@@ -205,6 +237,90 @@ final class KeyboardViewModel {
                 typist.corrector?.replacements[input.lowercased()] = text
             }
         }
+    }
+
+    // MARK: - Learning from fixes
+
+    private struct WatchedDictation {
+        let text: String
+        /// What was already in front of it.
+        let before: String
+        /// The last text that was around the cursor.
+        var seen: String
+    }
+
+    /// iOS says that the text or the cursor changed. It doesn't always do that for this
+    /// keyboard's own keys.
+    func textChanged() {
+        typist.textChanged()
+        lookForFix()
+    }
+
+    /// Waits until the user is done with a word, and then checks if it fixed the dictation.
+    private func lookForFix() {
+        guard let dictation = watched, let target = typist.target else { return }
+        watching?.cancel()
+        let before = target.textBeforeCursor
+        guard !before.isEmpty || !target.textAfterCursor.isEmpty else {
+            // Sending a message empties the field, so go by what was in it.
+            if let fix = findFix(in: dictation) { offer(fix) }
+            return stopWatching()
+        }
+        watched?.seen = before + target.textAfterCursor
+        // An unfinished word looks wrong as well.
+        let isInWord = before.last?.isLetter == true
+        watching = Task {
+            try? await Task.sleep(for: .seconds(isInWord ? 3 : 1))
+            guard !Task.isCancelled, watched != nil else { return }
+            let now = target.textBeforeCursor + target.textAfterCursor
+            if !now.isEmpty { watched?.seen = now }
+            if let fix = watched.flatMap(findFix) { offer(fix) }
+        }
+    }
+
+    private func stopWatching() {
+        watching?.cancel()
+        watched = nil
+    }
+
+    private func findFix(in dictation: WatchedDictation) -> DictationFix? {
+        guard let speller = typist.corrector?.speller else { return nil }
+        let store = SharedStore.shared
+        let fix = DictationFixFinder(speller: speller)
+            .find(dictated: dictation.text, before: dictation.before, now: dictation.seen)
+        guard let fix, !store.declinedFixes.contains(fix.key),
+              !store.dictionary.contains(where: { $0.replacement == fix.meant && ($0.spoken == fix.spoken || !fix.replaces) })
+        else { return nil }
+        return fix
+    }
+
+    private func offer(_ fix: DictationFix) {
+        suggestedFix = fix
+        fixExpiry?.cancel()
+        fixExpiry = Task {
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled else { return }
+            suggestedFix = nil
+        }
+    }
+
+    func learnFix() {
+        guard let fix = suggestedFix else { return }
+        HapticFeedback.keyTap()
+        suggestedFix = nil
+        let store = SharedStore.shared
+        store.reload()
+        store.dictionary = store.dictionary.filter { $0.spoken.lowercased() != fix.spoken.lowercased() }
+            + [DictionaryEntry(spoken: fix.spoken, replacement: fix.meant)]
+        prepareCorrector()
+        show("Learned “\(fix.meant)”. It's in your dictionary.")
+    }
+
+    func declineFix() {
+        guard let fix = suggestedFix else { return }
+        HapticFeedback.keyTap()
+        suggestedFix = nil
+        SharedStore.shared.declinedFixes.append(fix.key)
     }
 
     // MARK: - Emoji
@@ -282,6 +398,7 @@ final class KeyboardViewModel {
 
     private func insert(_ text: String) {
         guard let target = typist.target else { return }
+        stopWatching()
         target.insertText(text)
         lastInsertion = text
         canUndo = true
@@ -376,7 +493,9 @@ final class KeyboardViewModel {
                     SharedStore.shared.appendHistory(record)
                     phase = .idle
                     let needsSpace = SharedStore.shared.autoTrailingSpace && response.text.last?.isWhitespace != true
+                    let before = typist.target?.textBeforeCursor ?? ""
                     insert(needsSpace ? response.text + " " : response.text)
+                    watched = WatchedDictation(text: response.text, before: before, seen: before + response.text)
                     return
                 }
 
@@ -498,7 +617,27 @@ final class KeyboardViewModel {
             let best = await NodeDirectory.shared.best(of: nodes, ignoringRecentChecks: true)
             guard !Task.isCancelled else { return }
             serverStatus = best == nil ? .unreachable : .connected
-            if let best, best.kind == .thisDevice { await OnDeviceSpeech.prewarm(language: best.language) }
+            if let best, best.kind == .thisDevice, await !PhoneParakeet.shared.isUsable || best.model == .apple {
+                await OnDeviceSpeech.prewarm(languages: best.languages)
+            }
+        }
+    }
+
+    /// Has iOS compile Parakeet if the user picked it, which has to happen once in the keyboard.
+    /// After that a dictation loads it while the user talks.
+    private func prepareSpeech() {
+        guard SharedStore.shared.usableNodes.contains(where: { $0.kind == .thisDevice && $0.model == .parakeet }) else {
+            return
+        }
+        Task {
+            // Let the keyboard appear first.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard await PhoneParakeet.shared.needsFirstLoad else { return }
+            isPreparingSpeech = true
+            await PhoneParakeet.shared.prepare()
+            isPreparingSpeech = false
+            // Kylian can now do what it couldn't when it last looked.
+            _ = await NodeDirectory.shared.refresh(SharedStore.shared.usableNodes)
         }
     }
 }

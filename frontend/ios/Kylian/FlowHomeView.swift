@@ -75,8 +75,8 @@ struct FlowHomeView: View {
                 configureRecorders()
                 refreshLocalChecks()
                 await monitor.refresh()
-                if let phone = store.usableNodes.first(where: { $0.kind == .thisDevice }) {
-                    await OnDeviceSpeech.keepModel(language: phone.language)
+                if store.usableNodes.contains(where: { $0.kind == .thisDevice }) {
+                    await OnDeviceSpeech.keepModels(languages: store.languages)
                 }
                 if router.shouldPromptMicPermission {
                     router.shouldPromptMicPermission = false
@@ -91,6 +91,7 @@ struct FlowHomeView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 refreshLocalChecks()
+                download.resumeIfInterrupted()
                 Task { await monitor.refresh() }
             }
         }
@@ -145,7 +146,7 @@ struct FlowHomeView: View {
                 buttonTitle: phoneNeedingModel == nil ? "Settings" : "Download"
             ) {
                 if let phoneNeedingModel {
-                    Task { await download.start(language: phoneNeedingModel.language) }
+                    download.start(OnDeviceSpeech.isSupported ? .apple : phoneNeedingModel.model)
                 } else {
                     router.selectedTab = .settings
                 }
@@ -168,7 +169,7 @@ struct FlowHomeView: View {
         if let active = monitor.active { return "Using \(active.displayName)" }
         if let message = download.errorMessage { return message }
         if store.usableNodes.isEmpty {
-            return OnDeviceSpeech.isSupported
+            return OnDeviceSpeech.isSupported || PhoneParakeet.isSupported
                 ? "Turn on this iPhone or add a computer that runs Kylian"
                 : "Add a computer that runs Kylian"
         }

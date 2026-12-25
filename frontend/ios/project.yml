@@ -6,6 +6,10 @@ options:
   developmentLanguage: en
   createIntermediateGroups: true
 
+packages:
+  Parakeet:
+    path: Packages/Parakeet
+
 configFiles:
   Debug: Config/Base.xcconfig
   Release: Config/Base.xcconfig
@@ -42,6 +46,7 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: YES
         PROVISIONING_PROFILE_SPECIFIER: $(APP_PROVISIONING_PROFILE)
     dependencies:
+      - package: Parakeet
       - target: KylianKeyboard
         embed: true
 
@@ -64,6 +69,8 @@ targets:
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
         PROVISIONING_PROFILE_SPECIFIER: $(KB_PROVISIONING_PROFILE)
+    dependencies:
+      - package: Parakeet
 
   KylianTests:
     type: bundle.unit-test

@@ -38,6 +38,7 @@ struct KeyboardToolbar: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: model.isPillExpanded)
         .animation(.easeOut(duration: 0.16), value: model.phase)
         .animation(.easeOut(duration: 0.16), value: model.canUndo)
+        .animation(.easeOut(duration: 0.16), value: model.suggestedFix)
     }
 
     private var theme: KeyboardTheme { KeyboardTheme(isDark: colorScheme == .dark) }
@@ -58,7 +59,12 @@ struct KeyboardToolbar: View {
     private var pill: some View {
         ZStack {
             switch model.phase {
-            case .idle: profile.transition(.opacity)
+            case .idle:
+                if let fix = model.suggestedFix {
+                    suggestion(fix).transition(.opacity)
+                } else {
+                    profile.transition(.opacity)
+                }
             case .starting, .recording: listening.transition(.opacity)
             case .transcribing: working("Transcribing…").transition(.opacity)
             case .composing: working("Writing…").transition(.opacity)
@@ -82,10 +88,17 @@ struct KeyboardToolbar: View {
             } label: {
                 HStack(spacing: 7) {
                     Circle().fill(statusColor).frame(width: 7, height: 7)
-                    Text(model.mode.title)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(theme.ink)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(model.mode.title)
+                            .font(.system(size: model.isPreparingSpeech ? 14 : 16, weight: .medium))
+                            .foregroundStyle(theme.ink)
+                        if model.isPreparingSpeech {
+                            Text("Getting Parakeet ready…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.secondaryInk)
+                        }
+                    }
+                    .lineLimit(1)
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 11, weight: .semibold))
@@ -114,6 +127,38 @@ struct KeyboardToolbar: View {
                 .transition(.opacity)
             }
         }
+    }
+
+    private func suggestion(_ fix: DictationFix) -> some View {
+        HStack(spacing: 0) {
+            Text("Learn “\(fix.meant)”?")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(theme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 13)
+                .accessibilityLabel(
+                    fix.replaces ? "Always write \(fix.meant) for \(fix.heard)?" : "Listen for \(fix.meant)?"
+                )
+            choice("checkmark", "Learn", theme.compose, model.learnFix)
+            choice("xmark", "Don't learn", theme.secondaryInk, model.declineFix)
+        }
+    }
+
+    private func choice(
+        _ symbol: String, _ label: String, _ ink: Color, _ action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(ink)
+                .frame(width: 38)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var tint: Color { model.purpose == .compose ? theme.compose : theme.dictate }
