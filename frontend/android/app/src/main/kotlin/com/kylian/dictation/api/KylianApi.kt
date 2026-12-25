@@ -32,6 +32,9 @@ class UnsupportedException : UnreachableException()
 data class DictationRequest(val mode: DictationMode, val profile: String, val language: String?)
 
 interface DictationBackend {
+    /** Recordings given to it never leave the phone. */
+    val onThisPhone: Boolean get() = false
+
     suspend fun health(): Health
 
     /**

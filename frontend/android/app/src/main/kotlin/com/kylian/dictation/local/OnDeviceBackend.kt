@@ -31,6 +31,8 @@ class OnDeviceBackend(
     private val saveHistory: suspend (rawText: String, finalText: String, outcome: DeliveryOutcome) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : DictationBackend {
+    override val onThisPhone get() = true
+
     private class Unsaved(val id: String, val rawText: String, val finalText: String)
 
     /**

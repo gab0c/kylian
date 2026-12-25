@@ -39,7 +39,7 @@ class DictationControllerTest {
         override fun insert(text: String) = accepts.also { if (it) inserted += text }
     }
 
-    private class FakeBackend : DictationBackend {
+    private class FakeBackend(override val onThisPhone: Boolean = false) : DictationBackend {
         val answers = ArrayDeque<suspend () -> DictationResult>()
         val requests = mutableListOf<DictationRequest>()
         val delivered = mutableListOf<Pair<String, DeliveryOutcome>>()
@@ -231,11 +231,28 @@ class DictationControllerTest {
         untilLive(f)
         f.controller.finish()
         eventually("upload") { f.backend.requests.isNotEmpty() }
-        f.connected = FakeBackend().also { it.answers += { result("Stayed on the phone.") } }
+        f.connected = FakeBackend(onThisPhone = true).also { it.answers += { result("Stayed on the phone.") } }
         connection.completeExceptionally(UnreachableException())
         eventually("delivery") { f.state is DictationState.Delivered }
         assertEquals(listOf("Stayed on the phone."), f.target.inserted)
         assertEquals(1, f.backend.attempts)
+    }
+
+    @Test
+    fun anAutomaticResendNeverGoesToAnotherComputer() = dictationTest { f ->
+        val connection = CompletableDeferred<DictationResult>()
+        f.backend.answers += { connection.await() }
+        f.backend.answers += { result("Same computer.") }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("upload") { f.backend.requests.isNotEmpty() }
+        val other = FakeBackend()
+        f.connected = other
+        connection.completeExceptionally(UnreachableException())
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Same computer."), f.target.inserted)
+        assertEquals(0, other.attempts)
     }
 
     @Test

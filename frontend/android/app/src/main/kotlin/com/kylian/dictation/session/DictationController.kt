@@ -45,7 +45,7 @@ class DictationController(
     private val connect: () -> DictationBackend,
     private val copyToClipboard: (String) -> Unit,
 ) {
-    /** [backend] is chosen anew for every attempt: the user may have switched to this phone since the last. */
+    /** Trying again uses the [backend] chosen by then: the user may have switched to this phone. */
     private class Session(var backend: DictationBackend, @Volatile var request: DictationRequest) {
         /** Where the text will go. */
         var focus: Any? = null
@@ -221,7 +221,8 @@ class DictationController(
     private suspend fun awaitOrResend(current: Session, streamed: Deferred<DictationResult>): DictationResult = try {
         streamed.await()
     } catch (_: UnreachableException) {
-        current.backend = connect()
+        // Without a tap, a recording may go from a computer to this phone, but never to another computer.
+        connect().let { if (it.onThisPhone) current.backend = it }
         send(current)
     }
 

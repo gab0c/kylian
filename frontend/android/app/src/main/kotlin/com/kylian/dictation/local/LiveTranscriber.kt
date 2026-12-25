@@ -406,9 +406,9 @@ object LiveTranscriber {
 
         /** The new speech is a phrase of its own, so it can be cut out without cutting a word in half. */
         private fun startsAfterPause(): Boolean {
-            val latest = tokens.lastOrNull() ?: return false
-            val first = threshold?.let { speechFrom(heard, it, loudNeeded = 3) }?.first ?: return false
-            return first * SLICE >= toSample(latest.endCs) + PAUSE_SLICES * SLICE
+            val t = threshold ?: return false
+            val (first, _) = speechFrom(heard, t, loudNeeded = 3) ?: return false
+            return tokens.isNotEmpty() && first >= PAUSE_SLICES && (first - PAUSE_SLICES until first).all { levels[it] <= t }
         }
 
         private fun overlapStart(fresh: Int, reach: Reach): Int {
