@@ -3,7 +3,8 @@
 Kylian is a fast, private, local-first dictation product. The repository contains:
 
 - a platform-neutral Rust backend in `backend/`;
-- a native macOS client in `frontend/macos/`.
+- a native macOS client in `frontend/macos/`;
+- a Linux client for Wayland desktops in [`frontend/linux/`](frontend/linux/README.md).
 
 The backend normalizes audio with FFmpeg, transcribes locally with `whisper.cpp`, applies deterministic Standard Dictation profile behavior, optionally runs AI features through local Ollama, and stores structured history in SQLite. Audio is never saved. The macOS client owns recording, the global shortcut, the floating status pill, text insertion, clipboard fallback, permissions, preferences, and menu-bar behavior.
 
@@ -32,7 +33,7 @@ Explicitly deferred:
 - Profile-specific shortcuts, custom profiles, and the vocabulary management UI.
 - Showing partial text while the user is speaking, and native whisper bindings.
 - Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
-- Windows, Linux, mobile, and browser clients.
+- Windows, mobile, and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
 - Audio persistence.
 

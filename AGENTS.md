@@ -8,6 +8,7 @@ Kylian currently consists of:
 
 - A platform-neutral Rust backend in `backend/`.
 - A native macOS client in `frontend/macos/`.
+- A Linux client for Wayland desktops in `frontend/linux/`.
 
 The backend accepts audio, transcribes it locally, optionally cleans or transforms the transcript with a local LLM, stores local history, and returns structured results. The macOS client owns recording, global shortcuts, native overlays, text insertion, permissions, and other platform-specific behavior.
 
