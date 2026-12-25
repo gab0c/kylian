@@ -232,6 +232,9 @@ object LiveTranscriber {
         private var retries: Int = 0
         private var heardAllAgain = false
 
+        /** The last pass heard nothing, so the next one covers only the new speech, without the overlap. */
+        private var withoutOverlap = false
+
         fun copySamples(start: Int, endExclusive: Int): ShortArray {
             val s = start.coerceIn(0, sampleCount)
             val e = endExclusive.coerceIn(s, sampleCount)
@@ -279,9 +282,8 @@ object LiveTranscriber {
             }
         }
 
-        private fun speechFrom(sample: Int, thresh: Float): Pair<Int, Int>? {
+        private fun speechFrom(sample: Int, thresh: Float, loudNeeded: Int = 4): Pair<Int, Int>? {
             val window = 8
-            val loudNeeded = 4
             val firstSlice = if (sample <= 0) 0 else (sample + SLICE - 1) / SLICE
             if (firstSlice >= levelCount) return null
             var foundFirst = -1
@@ -369,8 +371,9 @@ object LiveTranscriber {
                 heardAllAgain = true
                 return Pass(0, sampleCount, sampleCount, Purpose.NewSpeech(null))
             }
-            if (heard > 0 && !speechAfter(heard)) return null
-            val speech = unheardSpeech(heard)
+            // Nothing can be added later, so this also takes a word that is too short to act on before.
+            val speech = threshold?.let { speechFrom(heard, it, loudNeeded = 3) }
+            if (heard > 0 && speech == null && threshold != null) return null
             if (speech != null) return buildPass(speech.first, speech.second, early = false, QUICK)
             return if (sampleCount > heard) {
                 Pass(0, sampleCount, sampleCount, Purpose.NewSpeech(null))
@@ -407,6 +410,7 @@ object LiveTranscriber {
                 val since = if (heard == 0) 0 else MAX_REPEAT_CS
                 return max(0, fresh - toSample(since))
             }
+            if (withoutOverlap) return fresh
             val t = threshold
             val silent = !(t != null && speechFrom(toSample(latest.endCs + 50), t)?.let { (first, _) ->
                 max(0, first - MARGIN_SLICES) * SLICE < fresh
@@ -495,6 +499,14 @@ object LiveTranscriber {
             val shifted = rawTokens.map { it.copy(startCs = it.startCs + offset, endCs = it.endCs + offset) }
             val previousExtra = extra
             extra = null
+            if (pass.purpose is Purpose.NewSpeech && tokens.isNotEmpty()) {
+                // Speech without words is rare but happens. Only believe it if a different cut gives none either.
+                withoutOverlap = shifted.isEmpty() && !withoutOverlap
+                if (shifted.isEmpty()) {
+                    if (!withoutOverlap) heard = pass.heard
+                    return
+                }
+            }
 
             val tight = when (val p = pass.purpose) {
                 is Purpose.NewSpeech -> p.tight
@@ -553,10 +565,6 @@ object LiveTranscriber {
             val all = tokens.size
             val lastTry = retries >= MAX_RETRIES
             val latest = tokens.lastOrNull()?.endCs ?: return 0 to 0
-            if (later.isEmpty()) {
-                val enough = whole || lastTry || latest + MAX_REPEAT_CS <= offset
-                return if (enough) all to 0 else null
-            }
             if (latest <= offset) return all to 0
 
             val (keep, skip) = if (whole) {
@@ -682,27 +690,17 @@ object LiveTranscriber {
 
         fun same(a: Word, b: Word) = a.letters == b.letters && abs(a.startCs - b.startCs) <= TIME_TOLERANCE_CS
 
-        var bestKey1 = Int.MAX_VALUE
-        var bestKey2 = Int.MAX_VALUE
-        var bestResult: Pair<Int, Int>? = null
-        for (i in 0 until earlier.size - 1) {
-            val a0 = earlier[i]
-            val a1 = earlier[i + 1]
-            for (j in 0 until later.size - 1) {
-                val b0 = later[j]
-                val b1 = later[j + 1]
-                if (same(a0, b0) && same(a1, b1)) {
-                    val key1 = abs(a1.startCs - target)
-                    val key2 = abs(a0.startCs - b0.startCs) + abs(a1.startCs - b1.startCs)
-                    if (key1 < bestKey1 || (key1 == bestKey1 && key2 < bestKey2)) {
-                        bestKey1 = key1
-                        bestKey2 = key2
-                        bestResult = a1.end to b1.end
-                    }
-                }
+        class Match(val i: Int, val j: Int, val drift: Int)
+        val matches = (0 until earlier.size - 1).flatMap { i ->
+            (0 until later.size - 1).filter { j -> same(earlier[i], later[j]) && same(earlier[i + 1], later[j + 1]) }.map { j ->
+                Match(i, j, abs(earlier[i].startCs - later[j].startCs) + abs(earlier[i + 1].startCs - later[j + 1].startCs))
             }
         }
-        if (bestResult != null) return bestResult
+        // Words said several times in a row match in several ways, and only the closest in time is right.
+        val best = matches
+            .filter { m -> matches.none { (it.i == m.i || it.j == m.j) && it.drift < m.drift } }
+            .minWithOrNull(compareBy({ abs(earlier[it.i + 1].startCs - target) }, { it.drift }))
+        if (best != null) return earlier[best.i + 1].end to later[best.j + 1].end
 
         // One long word heard at the same time is nearly as good, and much faster than listening again.
         // A word that was said twice could match either time, and joining at the wrong one would drop it.

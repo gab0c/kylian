@@ -93,6 +93,7 @@ class ModelManagerTest {
             finishCheck.complete(Unit)
             delay(200)
             assertFalse(manager.isInstalled(ParakeetModel.ULTRA))
+            assertEquals(ModelDownloadState.Idle, manager.downloadState.value)
 
             cancelling = false
             manager.startDownload(ParakeetModel.ULTRA)

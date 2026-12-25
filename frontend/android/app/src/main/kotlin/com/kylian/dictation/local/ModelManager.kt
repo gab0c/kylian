@@ -1,6 +1,5 @@
 package com.kylian.dictation.local
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -13,6 +12,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +25,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
 
 enum class DownloadError {
     NETWORK,
@@ -59,7 +60,7 @@ class ModelManager(
     private val sha256: suspend (File) -> String = ::sha256Of,
 ) {
     private val fsMutex = Mutex()
-    private val installLock = Any()
+    private val jobLock = Any()
     private val mutableDownload = MutableStateFlow<ModelDownloadState>(ModelDownloadState.Idle)
     private val mutableInstalled = MutableStateFlow(scanInstalled())
 
@@ -88,32 +89,37 @@ class ModelManager(
         }
         val current = activeJob
         if (current != null && current.isActive && activeModelId == model.id) return
-        synchronized(installLock) { current?.cancel() }
+        synchronized(jobLock) { current?.cancel() }
         activeModelId = model.id
         val initialBytes = partFile(model).takeIf(File::isFile)?.length()?.coerceAtMost(model.sizeBytes) ?: 0L
         mutableDownload.value = ModelDownloadState.Downloading(model.id, initialBytes, model.sizeBytes)
         activeJob = scope.launch(ioDispatcher) {
+            val job = currentCoroutineContext()
             try {
                 fsMutex.withLock { if (!isInstalled(model)) downloadAndVerify(model) }
                 refreshInstalled()
-                if (activeModelId == model.id) mutableDownload.value = ModelDownloadState.Idle
-            } catch (cancelled: CancellationException) {
-                if (activeModelId == model.id) mutableDownload.value = ModelDownloadState.Idle
-                throw cancelled
+                publish(job, ModelDownloadState.Idle)
             } catch (error: DownloadFailedException) {
-                if (activeModelId == model.id) mutableDownload.value = ModelDownloadState.Failed(model.id, error.reason)
+                publish(job, ModelDownloadState.Failed(model.id, error.reason))
             } catch (_: IOException) {
-                if (activeModelId == model.id) mutableDownload.value = ModelDownloadState.Failed(model.id, DownloadError.NETWORK)
+                publish(job, ModelDownloadState.Failed(model.id, DownloadError.NETWORK))
             }
         }
+    }
+
+    /** A cancelled download has nothing more to say about what is on the screen. */
+    private fun publish(job: CoroutineContext, state: ModelDownloadState) = synchronized(jobLock) {
+        if (job.isActive) mutableDownload.value = state
     }
 
     fun cancelDownload() {
         val job = activeJob
         activeJob = null
         activeModelId = null
-        synchronized(installLock) { job?.cancel() }
-        mutableDownload.value = ModelDownloadState.Idle
+        synchronized(jobLock) {
+            job?.cancel()
+            mutableDownload.value = ModelDownloadState.Idle
+        }
     }
 
     fun deleteModel(model: ParakeetModel) {
@@ -151,17 +157,16 @@ class ModelManager(
             streamToPart(model, part, existing)
         }
 
-        currentCoroutineContext().ensureActive()
-        mutableDownload.value = ModelDownloadState.Verifying(model.id)
+        val job = currentCoroutineContext()
+        publish(job, ModelDownloadState.Verifying(model.id))
         val actualHash = sha256(part)
         if (!actualHash.equals(model.sha256, ignoreCase = true) || part.length() != model.sizeBytes) {
             part.delete()
             throw DownloadFailedException(DownloadError.VERIFICATION_FAILED)
         }
 
-        val job = currentCoroutineContext()
         // Either Cancel comes first and nothing is installed, or the model is there before it.
-        synchronized(installLock) {
+        synchronized(jobLock) {
             job.ensureActive()
             install(part, fileFor(model))
         }
@@ -179,6 +184,7 @@ class ModelManager(
 
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     private suspend fun streamToPart(model: ParakeetModel, part: File, existing: Long) = coroutineScope {
+        val job = currentCoroutineContext()
         val activeConn = AtomicReference<HttpURLConnection?>(null)
         val closer = launch(ioDispatcher, start = CoroutineStart.ATOMIC) {
             try {
@@ -201,7 +207,7 @@ class ModelManager(
                 }
                 var downloaded = if (append) existing else 0L
                 val total = model.sizeBytes
-                mutableDownload.value = ModelDownloadState.Downloading(model.id, downloaded, total)
+                publish(job, ModelDownloadState.Downloading(model.id, downloaded, total))
 
                 connection.inputStream.use { input ->
                     FileOutputStream(part, append).use { output ->
@@ -219,7 +225,7 @@ class ModelManager(
                             downloaded += read
                             if (downloaded - lastPublished >= PROGRESS_STEP_BYTES || downloaded == total) {
                                 lastPublished = downloaded
-                                mutableDownload.value = ModelDownloadState.Downloading(model.id, downloaded, total)
+                                publish(job, ModelDownloadState.Downloading(model.id, downloaded, total))
                             }
                         }
                         output.fd.sync()

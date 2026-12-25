@@ -300,6 +300,41 @@ class LiveTranscriberTest {
     }
 
     @Test
+    fun wordsSaidSeveralTimesInARowAllSurvive() {
+        fun word(text: String, start: Int) = Token(" $text", start, start + 14, 0.95f)
+        val earlier = listOf(100, 120, 140, 160).map { word("no", it) }
+        val later = listOf(120, 140, 160).map { word("no", it) } + word("wait", 185)
+        val (keep, skip) = LiveTranscriber.joint(earlier, later)!!
+        assertEquals("no no no no wait", (earlier.take(keep) + later.drop(skip)).joinToString("") { it.text }.trim())
+    }
+
+    @Test
+    fun aSecondPhraseIsNotLostWhenItsPassHearsNothing() = runTest {
+        val slow = SlowToneDecoder()
+        val decoder = object : SpeechDecoder by slow {
+            override suspend fun decode(samples: ShortArray): List<Token> {
+                val tokens = slow.decode(samples)
+                // Like the engine now and then: no words at all from this cut of the audio.
+                return if (tokens.size > 2) emptyList() else tokens
+            }
+        }
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val job = transcribing(decoder, channel)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(700), tone(300, 3_000), silence(100))).join()
+        channel.close()
+        assertEquals("w2000. w3000.", job.await())
+    }
+
+    @Test
+    fun aVeryShortLastWordIsHeard() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val job = transcribing(SlowToneDecoder(), channel)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(700), tone(60, 3_000), silence(120))).join()
+        channel.close()
+        assertEquals("w2000 w3000.", job.await())
+    }
+
+    @Test
     fun aCorrectionMayChangeWordsButNotDropThem() {
         fun words(text: String) = text.split(' ').mapIndexed { i, word -> Token(" $word", i * 20, i * 20 + 14, 0.95f) }
         fun keeps(old: String, new: String) = LiveTranscriber.hasEveryWordOf(words(old), words(new))
