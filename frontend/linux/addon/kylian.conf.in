@@ -1,0 +1,11 @@
+[Addon]
+Name=Kylian
+Comment=Hold or tap a key and speak to type
+Category=Module
+Library=@KYLIAN_LIBRARY@
+Type=SharedLibrary
+OnDemand=False
+Configurable=True
+
+[Addon/OptionalDependencies]
+0=notifications

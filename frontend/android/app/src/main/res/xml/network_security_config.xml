@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A self-hosted backend is often plain HTTP on a private address, which cannot be listed here in
+     advance. ServerAddress enforces the real rule: HTTP to private networks only, HTTPS elsewhere. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The "voice" mode is what other keyboards look up when their microphone key is pressed. -->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="com.kylian.dictation.ui.MainActivity"
+    android:supportsSwitchingToNextInputMethod="true">
+    <subtype
+        android:imeSubtypeMode="voice"
+        android:label="@string/keyboard_subtype"
+        android:overridesImplicitlyEnabledSubtype="true"
+        android:subtypeId="1262048364" />
+</input-method>

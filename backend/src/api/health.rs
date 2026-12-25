@@ -1,7 +1,10 @@
 use axum::{extract::State, Json};
 use serde::Serialize;
 
-use crate::{audio::pcm::SAMPLE_RATE, config::PARAKEET_ENGINE, AppState};
+use crate::{
+    audio::pcm::SAMPLE_RATE, config::PARAKEET_ENGINE, transcription::whisper_cli::supports_prompt,
+    AppState,
+};
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
@@ -23,6 +26,8 @@ pub struct HealthComponents {
     pub model: ComponentState,
     pub ollama: ComponentState,
     pub history: ComponentState,
+    pub vocabulary: ComponentState,
+    pub vocabulary_hinting: ComponentState,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -50,9 +55,9 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         ComponentState::Unavailable,
         ComponentState::Unavailable,
     ));
-    // Parakeet runs in this process and is loaded before the server accepts
-    // requests, so there is no binary or model file to look for.
-    let in_process = state.config.transcription.engine == PARAKEET_ENGINE;
+    // A model in this process is loaded before the server accepts requests, so
+    // there is no binary or model file to look for.
+    let in_process = state.config.transcription.runs_parakeet_in_process();
     let (whisper, model) = if in_process {
         (ComponentState::Disabled, ComponentState::Ready)
     } else {
@@ -73,13 +78,29 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         ComponentState::Disabled
     };
 
+    let vocabulary = match &state.vocabulary {
+        Some(repo) if repo.snapshot().await.is_ok() => ComponentState::Ready,
+        _ => ComponentState::Unavailable,
+    };
+    let config = &state.config.transcription;
+    let vocabulary_hinting = if in_process
+        || (whisper == ComponentState::Ready
+            && (config.engine == PARAKEET_ENGINE || supports_prompt(&config.binary_path).await))
+    {
+        ComponentState::Ready
+    } else {
+        ComponentState::Unavailable
+    };
     let components = HealthComponents {
         ffmpeg,
         whisper,
         model,
         ollama,
         history,
+        vocabulary,
+        vocabulary_hinting,
     };
+    // Dictation works without a vocabulary, so it does not count as degraded.
     let status = if [ffmpeg, whisper, model, ollama, history]
         .into_iter()
         .all(|component| component != ComponentState::Unavailable)

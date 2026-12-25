@@ -4,9 +4,11 @@ Kylian is a fast, private, local-first dictation product. The repository contain
 
 - a platform-neutral Rust backend in `backend/`;
 - a native macOS client in `frontend/macos/`;
-- an iOS app and keyboard in `frontend/ios/`, forked from [LocalWhisper](https://github.com/barronlroth/localwhisper).
+- an iOS app and keyboard in `frontend/ios/`, forked from [LocalWhisper](https://github.com/barronlroth/localwhisper);
+- a Linux client for Wayland desktops in [`frontend/linux/`](frontend/linux/README.md);
+- a native Android client in `frontend/android/`, described in [its own README](frontend/android/README.md).
 
-The backend normalizes audio with FFmpeg, transcribes locally with `whisper.cpp`, applies deterministic Standard Dictation profile behavior, optionally runs AI features through local Ollama, and stores structured history in SQLite. Audio is never saved. The macOS client owns recording, the global shortcut, the floating status pill, text insertion, clipboard fallback, permissions, preferences, and menu-bar behavior.
+The backend normalizes audio with FFmpeg, transcribes locally with whisper.cpp or Parakeet, applies deterministic Standard Dictation profile behavior, optionally runs AI features through local Ollama, and stores structured history in SQLite. Audio is never saved. The macOS client owns recording, the global shortcut, the floating status pill, text insertion, clipboard fallback, permissions, preferences, and menu-bar behavior.
 
 The active product scope is [Milestone 2: AI Compose and History Regeneration](docs/milestones/02-ai-compose-and-history-regeneration.md). Hold Control + Option + Space for Standard Dictation, or Control + Option + Command + Space for AI Compose. Speak, release, and Kylian inserts the result at the original cursor. AI Compose treats the complete spoken request as one local composition input; history supports linked versions and explicit regeneration without automatic insertion.
 
@@ -18,22 +20,24 @@ Implemented for Standard Dictation:
 
 - Axum/Tokio local HTTP service with versioned `/v1` APIs.
 - FFmpeg audio validation and normalization.
-- Local `whisper.cpp` CLI transcription.
+- Local Whisper or Parakeet transcription with a personal vocabulary managed through the backend API.
 - Local Standard Dictation profile behavior plus optional, recoverable Ollama AI features.
 - Six backend-owned built-in profiles.
 - SQLite processing and delivery history.
 - Native macOS shortcuts for Standard Dictation and AI Compose, selectable microphone input, recording, overlay, insertion, clipboard fallback, menu bar, preferences, profiles, and responsive history UI.
 - AI Compose with typed success/failure outcomes, raw-request recovery, local regeneration, built-in Standard profile selection, and linked history versions.
+- Live transcription of a recording in progress, with previews in the Linux client.
 - Structured fatal errors and typed cleanup/delivery outcomes.
 - A repository-root development launcher for the backend and macOS app.
 
 Explicitly deferred:
 
 - AI Edit Selection.
-- Profile-specific shortcuts, custom profiles, and vocabulary.
-- Partial transcripts while speaking, and native whisper bindings.
+- Profile-specific shortcuts, custom profiles, and vocabulary screens in the macOS and Linux clients.
+- Partial transcripts while speaking in the macOS, iOS, and Android clients.
+- Native whisper bindings.
 - Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
-- Windows, Linux, Android, and browser clients.
+- Windows and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
 - Audio persistence.
 
@@ -77,7 +81,7 @@ Anyone your tailnet lets reach that machine can use the node. Add the `https://`
 
 You can add several nodes. The app uses the first one in your list that answers, such as a MacBook when it is open and a home server otherwise. If a node stops mid-dictation, the next one takes over with all the audio, so nothing needs repeating.
 
-`LOCAL_DICTATION_THREADS` sets how many CPU threads to use. By default it is up to four.
+A node uses the [in-process form of Parakeet](#parakeet). `LOCAL_DICTATION_THREADS` sets how many CPU threads to use. By default it is up to four.
 
 ## Install the iOS app
 
@@ -99,7 +103,7 @@ For the complete macOS workflow:
 - A Swift 6.2 toolchain and Xcode Command Line Tools, including `swift` and `codesign`.
 - Rust stable with `cargo`.
 - FFmpeg on `PATH`, or `LOCAL_DICTATION_FFMPEG_BINARY` pointing to it.
-- `whisper-cli` and a compatible `ggml-*.bin` model.
+- `whisper-cli` and a compatible `ggml-*.bin` model, or `parakeet-cli` and a [Parakeet model](#parakeet).
 - `git`, CMake, and `curl` for the included whisper.cpp bootstrap.
 - Not required for Standard Dictation; required for AI Compose and AI Compose regeneration: Ollama running locally with the configured model.
 
@@ -221,8 +225,11 @@ export LOCAL_DICTATION_CONFIG=/path/to/config.toml
 export LOCAL_DICTATION_HOST=127.0.0.1
 export LOCAL_DICTATION_PORT=8787
 export LOCAL_DICTATION_FFMPEG_BINARY=ffmpeg
+export LOCAL_DICTATION_TRANSCRIPTION_ENGINE=whisper_cpp
 export LOCAL_DICTATION_WHISPER_BINARY=/path/to/whisper-cli
 export LOCAL_DICTATION_WHISPER_MODEL=/path/to/ggml-base.en.bin
+export LOCAL_DICTATION_MODEL_DIR=/path/to/parakeet-small
+export LOCAL_DICTATION_THREADS=0
 export LOCAL_DICTATION_OLLAMA_URL=http://127.0.0.1:11434
 export LOCAL_DICTATION_OLLAMA_MODEL=llama3.1:8b
 export LOCAL_DICTATION_REWRITE_ENABLED=true
@@ -230,6 +237,45 @@ export LOCAL_DICTATION_HISTORY_ENABLED=true
 ```
 
 The service binds to `127.0.0.1:8787` by default. Non-loopback Ollama URLs are rejected. A non-loopback server bind requires explicit configuration and produces a warning.
+
+### Parakeet
+
+`engine = "parakeet"` has two forms. Set `model_dir` for the first, or `binary_path` and `model_path` for the second. If all are set, `model_dir` wins. If neither form is configured, the backend stops at startup and says so.
+
+| | In process | `parakeet-cli` |
+| --- | --- | --- |
+| Settings | `model_dir`, optionally `num_threads` | `binary_path`, `model_path` |
+| Model | From `scripts/download-speech-model.sh`, always loaded | A GGML file, loaded for each dictation |
+| Transcribes while you speak | No | Yes |
+| A request for a language it does not know | Returns wrong text | Fails with `invalid_language` |
+| Made for | [Nodes](#run-a-transcription-node) | A backend on your own computer |
+
+```toml
+[transcription]
+engine = "parakeet"
+model_dir = "~/.local/share/local-dictation/models/parakeet-small"
+```
+
+#### parakeet-cli
+
+This form uses NVIDIA's Parakeet TDT 0.6B v3 through `parakeet-cli`, which the bootstrap already builds next to `whisper-cli`. Whisper always processes a 30-second window, while Parakeet's work grows with the recording, so short dictations finish sooner on a CPU. On a 2013 laptop CPU a 4-second recording took 1.6 s instead of 2.9 s with `base.en`, but a 67-second one took 21 s instead of 14 s. It covers 25 European languages and detects which one is spoken; a request for any other language returns `invalid_language`.
+
+```bash
+cd ~/.local/share/local-dictation/whisper.cpp
+curl -L -o models/ggml-parakeet-tdt-0.6b-v3-q4_k.bin \
+  https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q4_k.bin
+```
+
+```toml
+[transcription]
+engine = "parakeet"
+binary_path = "/path/to/whisper.cpp/build/bin/parakeet-cli"
+model_path = "/path/to/whisper.cpp/models/ggml-parakeet-tdt-0.6b-v3-q4_k.bin"
+```
+
+With `parakeet-cli`, a 16 kHz mono 16-bit WAV upload is transcribed while it is still arriving, so a client that sends audio during the recording gets the text soon after the recording ends. On the same laptop, a sentence is typically ready after 0.3 s, and a minute of speech after 0.7 s. The request and response are the same as for a finished file. It takes up to 1 GB of memory during a dictation and nothing in between. One dictation at a time gets this treatment, in addition to the `max_concurrent_jobs` that run on complete recordings. Others, other formats, and any failure use the complete recording.
+
+Other Parakeet models that `parakeet-cli` can load work the same way. [Parakeet Ultra](https://huggingface.co/AshBuk/dabri-models), a third-party conversion of Moondream's fine-tune, is as fast and the same size, and copes much better with people talking in the background.
 
 Startup also enforces resource-safety caps: `max_upload_bytes` may not exceed
 100 MiB, `max_audio_duration_seconds` may not exceed 3600, and
@@ -291,17 +337,76 @@ Returns HTTP 200 while the service is running. Missing dependencies produce `deg
 ```json
 {
   "status": "degraded",
+  "ready": true,
+  "model": "ggml-base.en",
+  "sample_rate": 16000,
+  "device": "macos",
+  "auth_required": false,
+  "uptime_seconds": 42.5,
   "components": {
     "ffmpeg": "ready",
     "whisper": "ready",
     "model": "ready",
     "ollama": "unavailable",
-    "history": "ready"
+    "history": "ready",
+    "vocabulary": "ready",
+    "vocabulary_hinting": "ready"
   }
 }
 ```
 
+`ready` says whether the backend can transcribe right now, whatever the optional parts report.
+
 Component states are `ready`, `unavailable`, or `disabled`. An unavailable Ollama component does not prevent Standard Dictation; AI Compose reports a typed AI failure.
+
+The `vocabulary` component checks storage. `vocabulary_hinting` checks whether the configured engine supports applying terms. Dictation works without either, so they do not change `status`. The `whisper` and `model` components report the binary and the model file for both `whisper-cli` and `parakeet-cli`. With Parakeet in process there is no binary, so `whisper` is `disabled` and `model` is `ready`.
+
+### Personal vocabulary
+
+The backend stores preferred spellings in the configured SQLite database, even when history is disabled. Deleting history leaves vocabulary intact. Changes apply to the next audio transcription, including raw Standard Dictation and AI Compose. Each request reads one ordered snapshot. `POST /v1/transcribe` and `GET /v1/stream` ignore the list, because their clients send their own dictionary. The list is never sent to Ollama, written to history, logged, or used for regeneration. As usual, a term that appears in the resulting transcript can reach history or AI Compose as part of that text.
+
+- **Whisper** receives the preferred terms joined with `, ` as one `--prompt` argument. Use a `whisper-cli` build that advertises `--prompt` in `--help`, as the bootstrap build does. The hint is probabilistic and subject to the model's context limit. Local tools that can inspect process arguments may see the prompt while Whisper runs. An empty list, unreadable storage or unsupported flag leaves the prompt out.
+- **Parakeet**, in either form, receives no prompt. The backend restores spelling after transcription by comparing consecutive words without case, accents or separators. Keys of at least five characters also allow English and Spanish sound-alikes. Keys of at least nine allow one sound-key edit at the same word count. Prefer distinctive terms. A common word that shares a spelling with a brand can also be capitalized.
+
+Send JSON with `Content-Type: application/json` and a maximum body size of 64 KiB. A term is trimmed, keeps its spelling and internal spaces, and must contain 1–100 Unicode scalar values with no control characters or line breaks. NFC normalization and Unicode case folding detect duplicates. Accents remain significant. The dictionary holds at most 200 terms and 4,000 scalar values in total, excluding separators.
+
+| Method and path | Request | HTTP 200 response |
+| --- | --- | --- |
+| `GET /v1/vocabulary` | — | `items` ordered by normalized key and `usage` |
+| `POST /v1/vocabulary` | `{"term":"Kylian"}` | Created `item` and `usage` |
+| `POST /v1/vocabulary/batch` | `{"terms":["pgvector","OpenAI API"]}` | Created `items` in input order and total `usage` |
+| `GET /v1/vocabulary/:id` | — | `item` and `usage` |
+| `PUT /v1/vocabulary/:id` | `{"term":"Kylian API"}` | Updated `item` with the same UUID and `usage` |
+| `DELETE /v1/vocabulary/:id` | — | `usage` |
+| `DELETE /v1/vocabulary` | — | Zeroed `usage` |
+
+Example list response (timestamps are UTC RFC 3339 and may include fractional seconds)
+
+```json
+{
+  "items": [{
+    "id": "a4f70402-2730-4c38-b2ee-70368c8ddb9f",
+    "term": "Kylian",
+    "created_at": "2026-01-01T12:00:00Z",
+    "updated_at": "2026-01-01T12:00:00Z"
+  }],
+  "usage": {"entries": 1, "entry_limit": 200, "characters": 6, "character_limit": 4000}
+}
+```
+
+Batches are atomic. Send one string per line, including blanks to retain the original line numbers. Blank strings are skipped, commas stay inside terms, and an empty or all-blank batch fails. Per-term errors identify the one-based array position without echoing the term.
+
+```json
+{"error":{"code":"vocabulary_duplicate","message":"Line 2: This term already exists"}}
+```
+
+| HTTP status | Error codes |
+| --- | --- |
+| 400 | `vocabulary_term_empty`, `vocabulary_term_too_long`, `vocabulary_term_invalid`, `invalid_id`, `invalid_request` |
+| 404 | `vocabulary_not_found` |
+| 409 | `vocabulary_duplicate`, `vocabulary_entry_limit`, `vocabulary_character_limit` |
+| 413 | `invalid_request` (body too large) |
+| 503 | `vocabulary_unavailable` |
 
 ### `GET /v1/profiles`
 
@@ -366,6 +471,29 @@ For AI Compose, a successful response has `mode: "ai_compose"`, `cleanup_status:
 
 `pending` may appear in history while processing is in progress. `unknown` is reserved for ambiguous records migrated from the pre-Milestone-1 schema.
 
+### `GET /v1/dictate/stream`
+
+The two streaming endpoints take the same audio but serve different clients:
+
+| | `GET /v1/dictate/stream` | `GET /v1/stream` |
+| --- | --- | --- |
+| For | Clients whose history the backend keeps, such as Linux | Clients that keep their own history, such as iOS |
+| Stores the result | In history, if enabled | Never |
+| Previews while speaking | Yes, with `parakeet-cli` | No |
+| Text handling | Profiles, AI Compose, and the backend's vocabulary | Styles, spacing, and a dictionary sent by the client |
+
+[`GET /v1/stream`](#post-v1transcribe-and-get-v1stream) is described below.
+
+WebSocket endpoint for streaming 16 kHz mono signed 16-bit little-endian PCM audio while recording and receiving live partial transcripts before finalization:
+
+1. Client sends a JSON `start` message (`{"type":"start","profile":"default","client_metadata":{"name":"Kylian Linux","platform":"linux"},"sample_rate":16000,"channels":1}` — accepting the same optional fields and validation rules as `POST /v1/dictate`).
+2. Server responds with `{"type":"ready","live_preview":true}` (or `false` when running an engine without live transcription) or `{"type":"error","error":{"code":"...","message":"..."}}`.
+3. Client streams binary PCM frames while speaking. When live transcription is active (`parakeet-cli`), server sends `{"type":"partial","text":"..."}` whenever a pass updates the transcript.
+4. Client sends `{"type":"stop"}` to finalize (or `{"type":"cancel"}` / closes the socket to cancel without creating history).
+5. Server responds with `{"type":"final","dictation":{...}}` containing the same payload as `POST /v1/dictate`, or `{"type":"error",...}`.
+
+Cross-origin browser WebSocket upgrades are rejected with HTTP 403.
+
 ### `GET /v1/history`
 
 Accepts `limit` (default 50, maximum 100) and `offset` (default 0). Results are newest-first summaries without full transcript bodies.
@@ -392,7 +520,7 @@ curl \
 
 ### `POST /v1/transcribe` and `GET /v1/stream`
 
-For clients that keep their own history. Neither stores anything.
+For clients that keep their own history. Neither stores anything. See [the comparison](#get-v1dictatestream) with the other streaming endpoint.
 
 `POST /v1/transcribe` takes a multipart `file` (16 kHz mono 16-bit WAV) with optional `mode` (`formal`, `casual`, `very_casual`, `raw`), `context`, `smart_spacing`, and a JSON `dictionary`.
 
@@ -460,6 +588,22 @@ macOS:
 ```bash
 swift build --package-path frontend/macos
 swift test --package-path frontend/macos
+```
+
+iOS (needs XcodeGen and an iPhone simulator; use any installed model):
+
+```bash
+cd frontend/ios
+xcodegen generate
+xcodebuild test -project Kylian.xcodeproj -scheme Kylian \
+  -destination 'platform=iOS Simulator,name=iPhone 17'
+```
+
+Android:
+
+```bash
+cd frontend/android
+./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
 If `xcode-select` points at a Command Line Tools SDK without the Swift Testing runtime, select full Xcode or prefix the test command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.

@@ -1,0 +1,288 @@
+package com.kylian.dictation.session
+
+import com.kylian.dictation.api.ApiException
+import com.kylian.dictation.api.DeliveryOutcome
+import com.kylian.dictation.api.DictationBackend
+import com.kylian.dictation.api.DictationMode
+import com.kylian.dictation.api.DictationRequest
+import com.kylian.dictation.api.DictationResult
+import com.kylian.dictation.api.UnreachableException
+import com.kylian.dictation.audio.AudioCapture
+import com.kylian.dictation.audio.CaptureControl
+import com.kylian.dictation.audio.CaptureError
+import com.kylian.dictation.audio.CaptureException
+import com.kylian.dictation.audio.CaptureListener
+import com.kylian.dictation.audio.PcmBuffer
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+
+/**
+ * Runs one dictation at a time: record, transcribe, deliver. It outlives the keyboard panel, so
+ * hiding the keyboard or switching away never loses words that were already spoken.
+ *
+ * Every function must be called on [scope]'s thread (the main thread in the app).
+ */
+class DictationController(
+    private val scope: CoroutineScope,
+    private val captureDispatcher: CoroutineDispatcher,
+    private val capture: AudioCapture,
+    private val connect: () -> DictationBackend,
+    private val copyToClipboard: (String) -> Unit,
+) {
+    private class Session(val backend: DictationBackend, @Volatile var request: DictationRequest) {
+        /** Where the text will go. */
+        var focus: Any? = null
+            private set
+        var keepHistory = true
+            private set
+        val audio = PcmBuffer()
+
+        @Volatile var control = CaptureControl.CONTINUE
+        var job: Job? = null
+
+        fun aimAt(target: TextTarget?) {
+            focus = target?.focus
+            noteField(target)
+        }
+
+        /** A recording that touched a private field stays private, wherever it ends up. */
+        fun noteField(target: TextTarget?) {
+            keepHistory = keepHistory && target?.keepsHistory != false
+        }
+    }
+
+    private val mutableState = MutableStateFlow<DictationState>(DictationState.Idle)
+    private val mutableMeter = MutableStateFlow(Meter())
+
+    @Volatile private var session: Session? = null
+
+    val state: StateFlow<DictationState> = mutableState.asStateFlow()
+    val meter: StateFlow<Meter> = mutableMeter.asStateFlow()
+
+    var target: TextTarget? = null
+
+    fun start(mode: DictationMode, settings: DictationSettings) {
+        if (state.value is DictationState.Listening || state.value is DictationState.Transcribing) return
+        val request = DictationRequest(mode, settings.profile, settings.language)
+        val next = Session(connect(), request).also { it.aimAt(target) }
+        session = next
+        mutableMeter.value = Meter()
+        mutableState.value = DictationState.Listening(mode)
+        next.job = scope.launch { recordAndDeliver(next) }
+    }
+
+    /** The user moved to another field while the panel is open. */
+    fun fieldChanged() {
+        if (state.value is DictationState.Listening) session?.noteField(target)
+    }
+
+    /** Takes effect for the whole recording, including what was already said. */
+    fun changeMode(mode: DictationMode) {
+        val listening = state.value as? DictationState.Listening ?: return
+        val current = session ?: return
+        current.request = current.request.copy(mode = mode)
+        mutableState.value = listening.copy(mode = mode)
+    }
+
+    /** Stops recording and sends the text to the field that is focused now. */
+    fun finish() {
+        val current = session ?: return
+        if (state.value !is DictationState.Listening) return
+        current.aimAt(target)
+        endRecording(current, CaptureControl.FINISH)
+    }
+
+    /**
+     * The panel went away, or the user moved to a field Kylian must not hear, without Done or
+     * Cancel. The microphone stops at once: Kylian never records unseen. A brief switch past the
+     * keyboard is dropped. Real speech is kept, but only for the field it was started in.
+     */
+    fun stopListening() {
+        val current = session ?: return
+        when {
+            // Done was tapped a moment ago: skip the rest of the tail.
+            state.value !is DictationState.Listening -> current.control = CaptureControl.ABORT
+            current.audio.durationMs < ACCIDENTAL_MS -> cancel()
+            else -> endRecording(current, CaptureControl.ABORT)
+        }
+    }
+
+    /** Drops the dictation, including any upload in progress. */
+    fun cancel() {
+        val current = session
+        session = null
+        mutableState.value = DictationState.Idle
+        if (current == null) return
+        current.control = CaptureControl.ABORT
+        current.job?.cancel()
+        current.audio.close()
+    }
+
+    /** Sends the same recording again, to the field that is focused now. */
+    fun retry() {
+        val current = session ?: return
+        val now = state.value
+        val allowed = (now is DictationState.Failed && now.canRetry) || (now is DictationState.Transcribing && now.slow)
+        if (!allowed || !current.audio.isClosed) return
+        current.job?.cancel()
+        current.aimAt(target)
+        mutableState.value = DictationState.Transcribing(current.request.mode)
+        current.job = scope.launch { transcribeAndDeliver(current) { send(current) } }
+    }
+
+    /** Clears a finished dictation. */
+    fun acknowledge() {
+        if (state.value is DictationState.Delivered) mutableState.value = DictationState.Idle
+    }
+
+    private fun endRecording(current: Session, control: CaptureControl) {
+        current.control = control
+        mutableState.value = DictationState.Transcribing(current.request.mode)
+    }
+
+    private suspend fun send(current: Session) = current.backend.dictate(current.audio) { current.request }
+
+    private suspend fun recordAndDeliver(current: Session) = supervisorScope {
+        // Uploading alongside the recording means only the transcription is left to wait for.
+        val streamed = async { send(current) }
+        val peak = try {
+            withContext(captureDispatcher) {
+                capture.record(current.audio, listenerFor(current)) {
+                    if (current.audio.durationMs >= MAX_RECORDING_MS) CaptureControl.ABORT else current.control
+                }
+            }
+        } catch (error: CaptureException) {
+            streamed.cancel()
+            fail(
+                when (error.error) {
+                    CaptureError.PERMISSION_MISSING -> Failure.MicrophonePermission
+                    CaptureError.UNAVAILABLE -> Failure.MicrophoneUnavailable
+                },
+                canRetry = false,
+            )
+            return@supervisorScope
+        } finally {
+            current.audio.close()
+        }
+        // Still listening means the length limit ended the recording, not the user.
+        if (state.value is DictationState.Listening) endRecording(current, CaptureControl.ABORT)
+        if (peak == 0) {
+            streamed.cancel()
+            fail(Failure.MicrophoneMuted, canRetry = false)
+            return@supervisorScope
+        }
+        transcribeAndDeliver(current) { awaitOrResend(current, streamed) }
+    }
+
+    /** A connection that dropped while the user was speaking gets one complete resend. */
+    private suspend fun awaitOrResend(current: Session, streamed: Deferred<DictationResult>): DictationResult = try {
+        streamed.await()
+    } catch (_: UnreachableException) {
+        send(current)
+    }
+
+    private suspend fun transcribeAndDeliver(current: Session, transcribe: suspend () -> DictationResult) {
+        val slowTimer = scope.launch {
+            delay(SLOW_MS + current.audio.durationMs)
+            mutableState.update { if (it is DictationState.Transcribing) it.copy(slow = true) else it }
+        }
+        val result = try {
+            transcribe()
+        } catch (error: ApiException) {
+            if (error.code == "no_speech_detected") {
+                fail(Failure.NoSpeech, canRetry = false)
+            } else {
+                fail(Failure.Server(error.message), canRetry = true)
+            }
+            return
+        } catch (_: UnreachableException) {
+            fail(Failure.Unreachable, canRetry = true)
+            return
+        } finally {
+            slowTimer.cancel()
+        }
+        if (result.composeFailed || result.finalText.isBlank()) {
+            // Never insert the raw request instead: it is an instruction, not text the user wants.
+            if (!current.keepHistory) forget(current, result)
+            fail(Failure.ComposeFailed, canRetry = true)
+        } else {
+            deliver(current, result)
+        }
+    }
+
+    private fun deliver(current: Session, result: DictationResult) {
+        val focused = target?.takeIf { it.focus != null && it.focus === current.focus }
+        val delivery = if (focused?.insert(result.finalText) == true) {
+            Delivery.INSERTED
+        } else {
+            copyToClipboard(result.finalText)
+            Delivery.COPIED
+        }
+        session = null
+        mutableState.value = DictationState.Delivered(delivery)
+        if (current.keepHistory) {
+            val outcome = when (delivery) {
+                Delivery.INSERTED -> DeliveryOutcome.INSERTED
+                Delivery.COPIED -> DeliveryOutcome.COPIED_TO_CLIPBOARD
+            }
+            scope.launch { bookkeeping { current.backend.reportDelivery(result.id, outcome) } }
+        } else {
+            forget(current, result)
+        }
+    }
+
+    private fun forget(current: Session, result: DictationResult) {
+        scope.launch { bookkeeping { current.backend.deleteHistory(result.id) } }
+    }
+
+    /** The user already has the text or an explanation, so failures here stay quiet. */
+    private suspend fun bookkeeping(update: suspend () -> Unit) {
+        try {
+            update()
+        } catch (_: ApiException) {
+        } catch (_: UnreachableException) {
+        }
+    }
+
+    private fun listenerFor(current: Session) = object : CaptureListener {
+        override fun onLive() {
+            scope.launch {
+                if (session === current) {
+                    mutableState.update { if (it is DictationState.Listening) it.copy(live = true) else it }
+                }
+            }
+        }
+
+        override fun onLevel(level: Float) {
+            if (session === current) mutableMeter.value = Meter(level, current.audio.durationMs)
+        }
+    }
+
+    /** An attempt that was cancelled or replaced must not speak for the one that followed it. */
+    private suspend fun fail(failure: Failure, canRetry: Boolean) {
+        currentCoroutineContext().ensureActive()
+        if (!canRetry) session = null
+        mutableState.value = DictationState.Failed(failure, canRetry)
+    }
+
+    companion object {
+        const val ACCIDENTAL_MS = 1_000L
+
+        /** The backend refuses more than ten minutes, so stop just short and keep everything said. */
+        const val MAX_RECORDING_MS = 595_000L
+        const val SLOW_MS = 8_000L
+    }
+}

@@ -1,0 +1,217 @@
+package com.kylian.dictation.api
+
+import com.kylian.dictation.audio.AudioFormat
+import com.kylian.dictation.audio.PcmBuffer
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+/** The backend answered with its structured error envelope. */
+class ApiException(val code: String, override val message: String) : Exception(message)
+
+/** The backend could not be reached, or did not answer like a Kylian backend. */
+open class UnreachableException(cause: Exception? = null) : Exception(cause)
+
+/** The backend does not know the address, most likely because it is older than the feature. */
+class UnsupportedException : UnreachableException()
+
+data class DictationRequest(val mode: DictationMode, val profile: String, val language: String?)
+
+interface DictationBackend {
+    suspend fun health(): Health
+
+    /**
+     * Uploads [audio] while it is still being recorded, then returns the transcript. [request] is
+     * read once the buffer is closed, so the user can change the mode while speaking.
+     */
+    suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult
+    suspend fun reportDelivery(id: String, outcome: DeliveryOutcome)
+    suspend fun deleteHistory(id: String)
+}
+
+/** Talks to one server for its whole life, so a dictation never moves to a different one halfway. */
+class KylianApi(private val serverUrl: String?) : DictationBackend {
+
+    override suspend fun health(): Health = decodeResponse { Health.parse(get("/health", HEALTH_TIMEOUT_MS)) }
+
+    suspend fun profiles(): List<Profile> = decodeResponse { Profile.parseList(get("/v1/profiles")) }
+
+    suspend fun history(limit: Int, offset: Int): HistoryPage =
+        decodeResponse { HistoryPage.parse(get("/v1/history?limit=$limit&offset=$offset")) }
+
+    suspend fun historyDetail(id: String): HistoryDetail = decodeResponse { HistoryDetail.parse(get("/v1/history/$id")) }
+
+    suspend fun regenerate(id: String): HistoryDetail =
+        decodeResponse {
+            HistoryDetail.parse(sendJson("POST", "/v1/history/$id/regenerate", JSONObject(), TRANSCRIPTION_TIMEOUT_MS))
+        }
+
+    suspend fun vocabulary(): Vocabulary = decodeResponse { Vocabulary.parse(get("/v1/vocabulary")) }
+
+    /**
+     * Adds a word or phrase, or a list with one per line. A list is added as a whole or not at all,
+     * and the backend names the line it refuses.
+     */
+    suspend fun addTerms(text: String) {
+        val lines = text.lines()
+        decodeResponse {
+            if (lines.size == 1) {
+                sendJson("POST", "/v1/vocabulary", JSONObject().put("term", lines.single()), DEFAULT_TIMEOUT_MS)
+            } else {
+                sendJson("POST", "/v1/vocabulary/batch", JSONObject().put("terms", JSONArray(lines)), DEFAULT_TIMEOUT_MS)
+            }
+        }
+    }
+
+    suspend fun changeTerm(id: String, term: String) {
+        decodeResponse {
+            sendJson("PUT", "/v1/vocabulary/$id", JSONObject().put("term", term), DEFAULT_TIMEOUT_MS)
+        }
+    }
+
+    suspend fun deleteTerm(id: String) {
+        call("DELETE", "/v1/vocabulary/$id", DEFAULT_TIMEOUT_MS) { readBody() }
+    }
+
+    override suspend fun deleteHistory(id: String) {
+        call("DELETE", "/v1/history/$id", DEFAULT_TIMEOUT_MS) { readBody() }
+    }
+
+    override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome) {
+        decodeResponse {
+            sendJson("PUT", "/v1/history/$id/delivery", JSONObject().put("status", outcome.wire), DEFAULT_TIMEOUT_MS)
+        }
+    }
+
+    override suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult {
+        val boundary = "kylian-${UUID.randomUUID()}"
+        val body = call("POST", "/v1/dictate", TRANSCRIPTION_TIMEOUT_MS) {
+            doOutput = true
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            setChunkedStreamingMode(AudioFormat.SLICE_BYTES)
+            // Closing writes the final HTTP chunk. On interruption let call() disconnect instead.
+            val out = outputStream
+            writeDictation(out, boundary, audio, request)
+            out.close()
+            readBody()
+        }
+        return decodeResponse { DictationResult.parse(JSONObject(body)) }
+    }
+
+    private fun writeDictation(out: OutputStream, boundary: String, audio: PcmBuffer, request: () -> DictationRequest) {
+        fun field(name: String, value: String) =
+            out.write("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value".toByteArray())
+
+        field("client_metadata", """{"name":"kylian","platform":"android"}""")
+        out.write(
+            (
+                "\r\n--$boundary\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"dictation.wav\"\r\n" +
+                    "Content-Type: audio/wav\r\n\r\n"
+                ).toByteArray(),
+        )
+        out.write(AudioFormat.wavHeader(if (audio.isClosed) audio.size else null))
+        val chunk = ByteArray(READ_BUFFER_BYTES)
+        var offset = 0
+        while (true) {
+            val count = audio.read(offset, chunk)
+            if (count < 0) break
+            out.write(chunk, 0, count)
+            out.flush()
+            offset += count
+        }
+        val final = request()
+        field("mode", final.mode.wire)
+        if (final.mode == DictationMode.STANDARD) field("profile", final.profile)
+        final.language?.let { field("language", it) }
+        out.write("\r\n--$boundary--\r\n".toByteArray())
+    }
+
+    private suspend fun get(path: String, timeoutMs: Int = DEFAULT_TIMEOUT_MS): JSONObject =
+        JSONObject(call("GET", path, timeoutMs) { readBody() })
+
+    private suspend fun sendJson(method: String, path: String, json: JSONObject, timeoutMs: Int): JSONObject =
+        JSONObject(
+            call(method, path, timeoutMs) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                outputStream.use { it.write(json.toString().toByteArray()) }
+                readBody()
+            },
+        )
+
+    /** Runs one blocking exchange, closing the socket at once if the coroutine is cancelled. */
+    @OptIn(DelicateCoroutinesApi::class) // ATOMIC guarantees the connection is always closed.
+    private suspend fun <T> call(
+        method: String,
+        path: String,
+        readTimeoutMs: Int,
+        exchange: HttpURLConnection.() -> T,
+    ): T = coroutineScope {
+        val base = serverUrl ?: throw UnreachableException()
+        val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = readTimeoutMs
+            useCaches = false
+            // Following a redirect could send speech to a server the user never chose.
+            instanceFollowRedirects = false
+        }
+        // Blocking socket calls ignore cancellation, so closing the connection is what stops them.
+        val closer = launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
+            try {
+                awaitCancellation()
+            } finally {
+                connection.disconnect()
+            }
+        }
+        try {
+            runInterruptible(Dispatchers.IO) { connection.exchange() }
+        } catch (error: Exception) {
+            // Closing the connection to cancel can surface as any exception, not just I/O errors.
+            currentCoroutineContext().ensureActive()
+            throw if (error is IOException) UnreachableException(error) else error
+        } finally {
+            closer.cancel()
+        }
+    }
+
+    private fun HttpURLConnection.readBody(): String {
+        val status = responseCode
+        if (status in 200..299) return inputStream.use { it.readBytes().decodeToString() }
+        val body = errorStream?.use { it.readBytes().decodeToString() }.orEmpty()
+        val error = try {
+            JSONObject(body).getJSONObject("error")
+        } catch (_: JSONException) {
+            throw if (status == HttpURLConnection.HTTP_NOT_FOUND) UnsupportedException() else UnreachableException()
+        }
+        throw ApiException(error.optString("code"), error.optString("message"))
+    }
+
+    private inline fun <T> decodeResponse(decode: () -> T): T = try {
+        decode()
+    } catch (error: JSONException) {
+        throw UnreachableException(error)
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 5_000
+        const val HEALTH_TIMEOUT_MS = 5_000
+        const val DEFAULT_TIMEOUT_MS = 15_000
+        const val TRANSCRIPTION_TIMEOUT_MS = 300_000
+        const val READ_BUFFER_BYTES = 32_000
+    }
+}
