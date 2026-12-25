@@ -21,7 +21,9 @@ data class PanelContext(
     val mode: DictationMode = DictationMode.STANDARD,
     val composeAvailable: Boolean = false,
     val passwordField: Boolean = false,
-    val serverConfigured: Boolean = true,
+    val onDevice: Boolean = true,
+    val ready: Boolean = true,
+    val cpuSupported: Boolean = true,
     val serverReachable: Boolean = true,
 )
 
@@ -119,16 +121,21 @@ class VoicePanel(context: Context, private val actions: Actions) {
         if (failure is Failure.Server) {
             return resources.getString(R.string.failure_server, failure.message.trimEnd('.'))
         }
+        if (failure is Failure.Engine) {
+            return resources.getString(R.string.failure_server, failure.message.trimEnd('.'))
+        }
         return resources.getText(
             when (state) {
                 DictationState.Idle -> when {
                     context.passwordField -> R.string.panel_password
-                    !context.serverConfigured -> R.string.panel_no_server
+                    context.onDevice && !context.cpuSupported -> R.string.panel_cpu_unsupported
+                    !context.ready && context.onDevice -> R.string.panel_no_model
+                    !context.ready -> R.string.panel_no_server
                     else -> R.string.panel_idle
                 }
                 is DictationState.Listening -> when {
                     !state.live -> R.string.panel_starting
-                    !context.serverReachable -> R.string.panel_offline
+                    !context.onDevice && !context.serverReachable -> R.string.panel_offline
                     state.mode == DictationMode.AI_COMPOSE -> R.string.panel_listening_compose
                     else -> R.string.panel_listening
                 }
@@ -146,7 +153,8 @@ class VoicePanel(context: Context, private val actions: Actions) {
                     Failure.MicrophoneUnavailable -> R.string.failure_microphone
                     Failure.MicrophoneMuted -> R.string.failure_muted
                     Failure.NoSpeech -> R.string.failure_no_speech
-                    Failure.Unreachable, is Failure.Server -> R.string.failure_unreachable
+                    Failure.ModelMissing -> R.string.panel_no_model
+                    Failure.Unreachable, is Failure.Server, is Failure.Engine -> R.string.failure_unreachable
                     Failure.ComposeFailed -> R.string.failure_compose
                 }
             },

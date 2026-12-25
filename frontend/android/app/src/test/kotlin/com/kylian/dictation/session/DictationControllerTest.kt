@@ -13,6 +13,8 @@ import com.kylian.dictation.audio.AudioFormat
 import com.kylian.dictation.audio.CaptureControl
 import com.kylian.dictation.audio.CaptureListener
 import com.kylian.dictation.audio.PcmBuffer
+import com.kylian.dictation.local.EngineException
+import com.kylian.dictation.local.ModelNotReadyException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -292,5 +294,22 @@ class DictationControllerTest {
         f.controller.finish()
         eventually("failure") { f.state is DictationState.Failed }
         assertFalse((f.state as DictationState.Failed).canRetry)
+    }
+
+    @Test
+    fun onDeviceErrorsDistinguishMissingModelFromRetryableEngineFailures() = dictationTest { f ->
+        f.backend.answers += { throw ModelNotReadyException() }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("model missing") { f.state == DictationState.Failed(Failure.ModelMissing, canRetry = false) }
+
+        f.backend.answers += { throw EngineException("Couldn’t load the speech model") }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("engine failure") {
+            f.state == DictationState.Failed(Failure.Engine("Couldn’t load the speech model"), canRetry = true)
+        }
     }
 }
