@@ -21,7 +21,7 @@ An input method can type into any app by design, so the microphone is the only p
 ### On this phone (default)
 
 1. Install the app and open it.
-2. Tap **Speech model** to download Parakeet Ultra (416 MB, SHA-256 verified, 25 European languages with automatic detection). You can also switch to the official `ggml-org` Parakeet v3 model or delete downloaded models from the **Model** row.
+2. Next to **Speech model**, tap **Download** to get Parakeet Ultra (416 MB, SHA-256 verified, 25 European languages with automatic detection). Once it is there, the **Model** row lets you download the official `ggml-org` Parakeet v3 model, switch between them, or delete them.
 3. Allow the **Microphone** and turn on **Kylian voice** in Android's keyboard settings.
 4. Tap any text field, then tap the keyboard switch button in the bottom right corner. Long-press it to choose from a list if you have more than two keyboards.
 

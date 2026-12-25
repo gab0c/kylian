@@ -19,8 +19,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -164,6 +166,7 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 title = stringResource(R.string.setup_server),
                 detail = status.describe(settings.serverUrl),
                 done = (status as? ServerStatus.Connected)?.health?.canTranscribe == true,
+                action = if (status == ServerStatus.NotSet) stringResource(R.string.server_connect) else null,
                 onClick = { editingServer = true },
             )
         }
@@ -174,6 +177,7 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 if (microphoneAllowed) R.string.setup_microphone_done else R.string.setup_microphone_needed,
             ),
             done = microphoneAllowed,
+            action = stringResource(R.string.setup_microphone_action),
             onClick = {
                 if (microphoneAllowed) {
                     context.openAppSettings()
@@ -186,6 +190,7 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
             title = stringResource(R.string.setup_keyboard),
             detail = stringResource(if (keyboardEnabled) R.string.setup_keyboard_done else R.string.setup_keyboard_needed),
             done = keyboardEnabled,
+            action = stringResource(R.string.setup_keyboard_action),
             onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
         )
 
@@ -195,18 +200,21 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
         if (onDevice) {
-            ListItem(
-                modifier = Modifier.clickable { managingModels = true },
-                headlineContent = { Text(stringResource(R.string.model_setting)) },
-                supportingContent = { Text(stringResource(modelDescription(selectedModel))) },
-                trailingContent = {
-                    Text(
-                        selectedModel.displayName,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                },
-            )
+            // Until there is a model, the download button above is the only thing to do about it.
+            if (installedModels.isNotEmpty()) {
+                ListItem(
+                    modifier = Modifier.clickable { managingModels = true },
+                    headlineContent = { Text(stringResource(R.string.model_setting)) },
+                    supportingContent = { Text(stringResource(modelDescription(selectedModel))) },
+                    trailingContent = {
+                        Text(
+                            selectedModel.displayName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                )
+            }
             ListItem(
                 headlineContent = { Text(stringResource(R.string.language)) },
                 supportingContent = { Text(stringResource(R.string.language_parakeet_auto)) },
@@ -236,9 +244,11 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
             selected = selectedModel,
             installedIds = installedModels,
             download = downloadState,
-            onSelect = { model ->
-                app.preferences.update { it.copy(localModelId = model.id) }
-                if (model.id !in installedModels) app.modelManager.startDownload(model)
+            onSelect = { model -> app.preferences.update { it.copy(localModelId = model.id) } },
+            onDownload = { model ->
+                // The model in use stays selected, so dictation keeps working during the download.
+                if (!modelInstalled) app.preferences.update { it.copy(localModelId = model.id) }
+                app.modelManager.startDownload(model)
             },
             onDelete = { model -> app.modelManager.deleteModel(model) },
             onCancelDownload = { app.modelManager.cancelDownload() },
@@ -278,40 +288,26 @@ private fun ModelSetupRow(
 ) {
     val downloadingThis = download is ModelDownloadState.Downloading && download.modelId == model.id
     val verifyingThis = download is ModelDownloadState.Verifying && download.modelId == model.id
-    val failedThis = (download as? ModelDownloadState.Failed)?.takeIf { it.modelId == model.id }
+    val failedThis = download is ModelDownloadState.Failed && download.modelId == model.id
 
     val detail = when {
         !cpuSupported -> stringResource(R.string.setup_model_unsupported)
-        downloadingThis -> {
-            val pct = if (download.totalBytes > 0) ((download.downloadedBytes * 100) / download.totalBytes).toInt().coerceIn(0, 100) else 0
-            val doneMb = download.downloadedBytes / 1_000_000L
-            stringResource(R.string.setup_model_downloading, model.displayName, pct, doneMb, model.sizeMb)
-        }
-        verifyingThis -> stringResource(R.string.setup_model_verifying, model.displayName)
-        failedThis != null -> when (failedThis.error) {
-            DownloadError.NO_SPACE -> stringResource(R.string.setup_model_no_space, model.sizeMb)
-            DownloadError.VERIFICATION_FAILED -> stringResource(R.string.setup_model_verify_failed)
-            DownloadError.NETWORK -> stringResource(R.string.setup_model_failed)
-        }
-        installed -> stringResource(R.string.setup_model_ready, model.displayName, model.sizeMb)
-        else -> stringResource(R.string.setup_model_needed, model.displayName, model.sizeMb)
-    }
-
-    val clickAction: () -> Unit = when {
-        !cpuSupported -> onSwitchToComputer
-        downloadingThis || verifyingThis -> ({})
-        installed -> onManage
-        else -> onStartDownload
+        else -> download.describe(model)
+            ?: if (installed) {
+                stringResource(R.string.setup_model_ready, model.displayName, model.sizeMb)
+            } else {
+                stringResource(R.string.setup_model_needed, model.sizeMb)
+            }
     }
 
     Column {
         ListItem(
-            modifier = Modifier.clickable(enabled = !downloadingThis && !verifyingThis, onClick = clickAction),
+            modifier = Modifier.clickable(enabled = installed && cpuSupported, onClick = onManage),
             headlineContent = { Text(stringResource(R.string.setup_model)) },
             supportingContent = {
                 Text(
                     detail,
-                    color = if (failedThis != null || !cpuSupported) {
+                    color = if (failedThis || !cpuSupported) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -320,14 +316,21 @@ private fun ModelSetupRow(
             },
             trailingContent = {
                 when {
+                    !cpuSupported -> Button(onClick = onSwitchToComputer) {
+                        Text(stringResource(R.string.setup_model_use_computer))
+                    }
                     downloadingThis -> TextButton(onClick = onCancelDownload) {
                         Text(stringResource(android.R.string.cancel))
                     }
-                    installed && cpuSupported -> Icon(
+                    verifyingThis -> Unit
+                    installed -> Icon(
                         painterResource(R.drawable.ic_check),
                         contentDescription = stringResource(R.string.setup_done),
                         tint = MaterialTheme.colorScheme.primary,
                     )
+                    else -> Button(onClick = onStartDownload) {
+                        Text(stringResource(if (failedThis) R.string.history_retry else R.string.model_download))
+                    }
                 }
             },
         )
@@ -345,12 +348,29 @@ private fun ModelSetupRow(
     }
 }
 
+/** What a download of [model] is doing, or null when nothing is going on. */
+@Composable
+private fun ModelDownloadState.describe(model: ParakeetModel): String? = when (this) {
+    is ModelDownloadState.Downloading -> if (modelId != model.id) null else {
+        val percent = if (totalBytes > 0) (downloadedBytes * 100 / totalBytes).toInt().coerceIn(0, 100) else 0
+        stringResource(R.string.setup_model_downloading, percent, downloadedBytes / 1_000_000L, model.sizeMb)
+    }
+    is ModelDownloadState.Verifying -> if (modelId != model.id) null else stringResource(R.string.setup_model_verifying)
+    is ModelDownloadState.Failed -> if (modelId != model.id) null else when (error) {
+        DownloadError.NO_SPACE -> stringResource(R.string.setup_model_no_space, model.sizeMb)
+        DownloadError.VERIFICATION_FAILED -> stringResource(R.string.setup_model_verify_failed)
+        DownloadError.NETWORK -> stringResource(R.string.setup_model_failed)
+    }
+    ModelDownloadState.Idle -> null
+}
+
 @Composable
 private fun ModelDialog(
     selected: ParakeetModel,
     installedIds: Set<String>,
     download: ModelDownloadState,
     onSelect: (ParakeetModel) -> Unit,
+    onDownload: (ParakeetModel) -> Unit,
     onDelete: (ParakeetModel) -> Unit,
     onCancelDownload: () -> Unit,
     onDismiss: () -> Unit,
@@ -368,7 +388,7 @@ private fun ModelDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .clickable(enabled = isInstalled) {
                                 onSelect(model)
                                 onDismiss()
                             }
@@ -376,7 +396,8 @@ private fun ModelDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
-                            selected = model == selected,
+                            selected = model == selected && isInstalled,
+                            enabled = isInstalled,
                             onClick = {
                                 onSelect(model)
                                 onDismiss()
@@ -390,11 +411,10 @@ private fun ModelDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                when {
-                                    isInstalled -> stringResource(R.string.model_downloaded_size, model.sizeMb)
-                                    isDownloading -> stringResource(R.string.model_downloading_short)
-                                    else -> stringResource(R.string.model_download_size, model.sizeMb)
-                                },
+                                download.describe(model) ?: stringResource(
+                                    if (isInstalled) R.string.model_downloaded_size else R.string.model_download_size,
+                                    model.sizeMb,
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -406,6 +426,10 @@ private fun ModelDialog(
                         } else if (isDownloading) {
                             TextButton(onClick = onCancelDownload) {
                                 Text(stringResource(android.R.string.cancel))
+                            }
+                        } else {
+                            TextButton(onClick = { onDownload(model) }) {
+                                Text(stringResource(R.string.model_download))
                             }
                         }
                     }
@@ -440,7 +464,7 @@ private fun ServerStatus.describe(url: String?): String {
 }
 
 @Composable
-private fun SetupRow(title: String, detail: String, done: Boolean, onClick: () -> Unit) {
+private fun SetupRow(title: String, detail: String, done: Boolean, action: String?, onClick: () -> Unit) {
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
         headlineContent = { Text(title) },
@@ -452,6 +476,8 @@ private fun SetupRow(title: String, detail: String, done: Boolean, onClick: () -
                     contentDescription = stringResource(R.string.setup_done),
                     tint = MaterialTheme.colorScheme.primary,
                 )
+            } else if (action != null) {
+                FilledTonalButton(onClick = onClick) { Text(action) }
             }
         },
     )

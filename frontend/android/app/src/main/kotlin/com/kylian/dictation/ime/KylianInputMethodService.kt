@@ -95,7 +95,8 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         keepsHistory = attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
         dictation.fieldChanged()
         val password = attribute.isPassword()
-        panelContext.update { it.copy(passwordField = password) }
+        val insideKylian = attribute.packageName == packageName
+        panelContext.update { it.copy(passwordField = password, insideKylian = insideKylian) }
         if (password) dictation.stopListening()
     }
 
@@ -238,7 +239,10 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     override fun onEnter() = sendKeyChar('\n')
 
     override fun onOpenApp() {
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        startActivity(
+            Intent(MainActivity.ACTION_SETUP, null, this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 
     private fun EditorInfo.isPassword(): Boolean {

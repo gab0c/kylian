@@ -25,6 +25,8 @@ data class PanelContext(
     val ready: Boolean = true,
     val cpuSupported: Boolean = true,
     val serverReachable: Boolean = true,
+    /** The text field belongs to Kylian itself, so a button that opens Kylian would do nothing. */
+    val insideKylian: Boolean = false,
 )
 
 /** The keyboard-sized voice panel. It only draws state and reports taps. */
@@ -48,6 +50,7 @@ class VoicePanel(context: Context, private val actions: Actions) {
     private val leave: ImageButton = view.findViewById(R.id.leave)
     private val dictationChip: TextView = view.findViewById(R.id.mode_dictation)
     private val composeChip: TextView = view.findViewById(R.id.mode_compose)
+    private val settings: View = view.findViewById(R.id.settings)
 
     init {
         main.onTap(actions::onMain)
@@ -56,7 +59,7 @@ class VoicePanel(context: Context, private val actions: Actions) {
         composeChip.onTap { actions.onMode(DictationMode.AI_COMPOSE) }
         view.findViewById<View>(R.id.space).onTap(actions::onSpace)
         view.findViewById<View>(R.id.enter).onTap(actions::onEnter)
-        view.findViewById<View>(R.id.settings).onTap(actions::onOpenApp)
+        settings.onTap(actions::onOpenApp)
         repeatWhileHeld(view.findViewById(R.id.backspace), actions::onBackspace)
         view.setOnApplyWindowInsetsListener { panel, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -68,6 +71,7 @@ class VoicePanel(context: Context, private val actions: Actions) {
     fun render(state: DictationState, context: PanelContext) {
         val resources = view.resources
         message.text = messageFor(state, context)
+        settings.visibility = if (context.insideKylian) View.GONE else View.VISIBLE
 
         val unsent = state is DictationState.Failed && state.canRetry
         val busy = state is DictationState.Listening || state is DictationState.Transcribing || unsent
