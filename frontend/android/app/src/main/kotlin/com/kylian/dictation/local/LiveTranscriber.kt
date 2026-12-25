@@ -34,7 +34,7 @@ object LiveTranscriber {
      * A pass starts this soon after a word, in case the user is done. If they go on before it is a
      * real pause, the pass is dropped.
      */
-    private const val EARLY_SLICES = 3
+    private const val EARLY_SLICES = 2
 
     /** Once the user is done and it has been quiet for this long, nothing more is coming. */
     private const val SETTLED_SLICES = 5
@@ -65,6 +65,7 @@ object LiveTranscriber {
     private const val EDGE_CS = 120
     private const val TIME_TOLERANCE_CS = 40
     private const val LONG_WORD = 4
+    private const val NEARBY_CS = 50
     private const val LONG_SILENCE_CS = 300
     private const val MAX_RETRIES = 2
     private const val MAX_REPEAT_CS = 2_000
@@ -106,13 +107,14 @@ object LiveTranscriber {
     )
 
     /**
-     * [userDone] completes when the user says they are done, which can be a little before [audio] ends.
+     * [userDone] completes when the user says they are done, with the number of samples recorded by then.
+     * [audio] can still have some of those to deliver, and goes on for a moment after them.
      * [onText] gets the text so far whenever there is more of it. Its last words can still change.
      */
     suspend fun transcribe(
         decoder: SpeechDecoder,
         audio: ReceiveChannel<ShortArray>,
-        userDone: Deferred<Unit> = CompletableDeferred(),
+        userDone: Deferred<Int> = CompletableDeferred(),
         onText: (String) -> Unit = {},
         clockNanos: () -> Long = System::nanoTime,
     ): String = coroutineScope {
@@ -120,7 +122,7 @@ object LiveTranscriber {
         val dictation = Dictation()
         var running: Running? = null
         var audioClosed = false
-        var finishing = false
+        var doneAt: Int? = null
         var pace = 0.2
 
         fun launchPass(pass: Pass): Running {
@@ -164,10 +166,10 @@ object LiveTranscriber {
                         dictation.accept(active.pass, tokens)
                         onText(dictation.text())
                     }
-                    if (!finishing) userDone.onAwait { finishing = true }
+                    if (doneAt == null) userDone.onAwait { doneAt = it }
                 }
                 // The recorder keeps a short tail in case Done cut off a word. After silence it need not.
-                if (finishing && dictation.hasSettled()) audioClosed = true
+                if (doneAt?.let(dictation::hasSettledAfter) == true) audioClosed = true
                 if (audioClosed) break
 
                 running?.let {
@@ -350,9 +352,10 @@ object LiveTranscriber {
             return first - pass.heard / SLICE < PAUSE_SLICES
         }
 
-        fun hasSettled(): Boolean {
+        /** Everything recorded until [sample] is here, and it ends in silence. */
+        fun hasSettledAfter(sample: Int): Boolean {
             val t = threshold ?: return false
-            return levelCount >= SETTLED_SLICES &&
+            return sampleCount >= sample && levelCount >= SETTLED_SLICES &&
                 (levelCount - SETTLED_SLICES until levelCount).all { levels[it] <= t }
         }
 
@@ -504,7 +507,8 @@ object LiveTranscriber {
                     val quick = tokens.toList()
                     tokens.clear()
                     tokens.addAll(p.before)
-                    if (!join(shifted, offset, pass)) {
+                    // The words are on screen already, so a second look may correct them but not lose any.
+                    if (!join(shifted, offset, pass) || !hasEveryWordOf(quick, tokens)) {
                         tokens.clear()
                         tokens.addAll(quick)
                     }
@@ -661,7 +665,7 @@ object LiveTranscriber {
         return keep
     }
 
-    private fun joint(earlierTokens: List<Token>, laterTokens: List<Token>): Pair<Int, Int>? {
+    internal fun joint(earlierTokens: List<Token>, laterTokens: List<Token>): Pair<Int, Int>? {
         val latestEnd = earlierTokens.lastOrNull()?.endCs ?: return null
         val target = max(0, latestEnd - EDGE_CS)
         val earlier = words(earlierTokens)
@@ -693,7 +697,9 @@ object LiveTranscriber {
         if (bestResult != null) return bestResult
 
         // One long word heard at the same time is nearly as good, and much faster than listening again.
+        // A word that was said twice could match either time, and joining at the wrong one would drop it.
         return earlier.flatMap { a -> later.filter { b -> longWordMatches(a, b) }.map { b -> a to b } }
+            .let { pairs -> pairs.filter { (a, b) -> pairs.count { it.first === a || it.second === b } == 1 } }
             .minByOrNull { (a, _) -> abs(a.startCs - target) }
             ?.let { (a, b) -> a.end to b.end }
     }
@@ -701,13 +707,20 @@ object LiveTranscriber {
     private fun longWordMatches(a: Word, b: Word) =
         a.letters.length >= LONG_WORD && a.letters == b.letters && abs(a.startCs - b.startCs) <= TIME_TOLERANCE_CS / 2
 
+    private fun hasEveryWordOf(expected: List<Token>, actual: List<Token>): Boolean {
+        val words = words(actual).toMutableList()
+        return words(expected).all { word ->
+            val match = words.firstOrNull { abs(it.startCs - word.startCs) <= NEARBY_CS } ?: return false
+            words.remove(match)
+        }
+    }
+
     private fun skipsWords(earlierTokens: List<Token>, laterTokens: List<Token>): Boolean {
         val several = 4
-        val nearbyCs = 50
         val later = words(laterTokens)
         var missing = 0
         for (word in words(earlierTokens)) {
-            val hasNear = later.any { abs(it.startCs - word.startCs) <= nearbyCs }
+            val hasNear = later.any { abs(it.startCs - word.startCs) <= NEARBY_CS }
             missing = if (hasNear) 0 else missing + 1
             if (missing >= several) return true
         }

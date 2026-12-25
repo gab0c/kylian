@@ -48,7 +48,7 @@ Switch the mode selector at the top of Kylian to **Your computer** to dictate th
 - **Nothing gets lost.** Recordings stay in memory only and are never written to storage. If a remote connection drops, Kylian resends automatically or keeps the recording until you retry or cancel.
 - **Text goes where you finished dictating.** If you have moved to another field by the time the text is ready, it goes to the clipboard instead.
 - **Closing the panel stops the microphone.** Less than a second of audio is dropped. Anything longer is transcribed and copied to the clipboard if the field is gone.
-- **Password fields** never record. For fields that ask keyboards not to learn, such as private browser tabs, Kylian removes the history entry after delivery (locally in on-device mode, or on the backend in computer mode).
+- **Password fields** never record. For fields that ask keyboards not to learn, such as private browser tabs, Kylian keeps no history: in on-device mode nothing is stored in the first place, and in computer mode the entry is removed from the backend after delivery.
 - **Dictionary.** Names and words you want spelled your way. Stored locally in SQLite in on-device mode (applied as phonetic/spelling post-correction to Parakeet output) or on the backend in computer mode. Paste a list to add one per line, or select a word in any app and choose “Add to Kylian dictionary”.
 - **AI Compose** appears in computer mode when the backend reports that Ollama is ready. You can switch to it while you are already talking.
 

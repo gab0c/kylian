@@ -15,10 +15,10 @@ class PcmBuffer {
     private var data = ByteArray(INITIAL_CAPACITY)
     private var length = 0
     private var closed = false
-    private val mutableUserDone = CompletableDeferred<Unit>()
+    private val mutableUserDone = CompletableDeferred<Int>()
 
-    /** Completes when the user taps Done. A short tail is still recorded after that. */
-    val userDone: Deferred<Unit> get() = mutableUserDone
+    /** Completes with the samples recorded so far when the user taps Done. A short tail still follows. */
+    val userDone: Deferred<Int> get() = mutableUserDone
 
     val size: Int get() = lock.withLock { length }
     val isClosed: Boolean get() = lock.withLock { closed }
@@ -35,7 +35,7 @@ class PcmBuffer {
     }
 
     fun markUserDone() {
-        mutableUserDone.complete(Unit)
+        mutableUserDone.complete(size / AudioFormat.BYTES_PER_SAMPLE)
     }
 
     /** Marks the recording complete and releases waiting readers. */

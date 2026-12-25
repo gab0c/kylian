@@ -93,10 +93,11 @@ class DictationControllerTest {
 
     private inner class Fixture(scope: TestScope) {
         val backend = FakeBackend()
+        var connected = backend
         val capture = FakeCapture()
         val clipboard = mutableListOf<String>()
         val target = FakeTarget(Any())
-        val controller = DictationController(scope.backgroundScope, Dispatchers.IO, capture, { backend }, clipboard::add)
+        val controller = DictationController(scope.backgroundScope, Dispatchers.IO, capture, { connected }, clipboard::add)
             .also { it.target = target }
         val state get() = controller.state.value
 
@@ -205,6 +206,21 @@ class DictationControllerTest {
         f.controller.retry()
         eventually("delivery") { f.state is DictationState.Delivered }
         assertEquals(listOf("Finally."), f.target.inserted)
+    }
+
+    @Test
+    fun retryUsesTheBackendChosenSince() = dictationTest { f ->
+        repeat(2) { f.backend.answers += { throw UnreachableException() } }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("failure") { f.state == DictationState.Failed(Failure.Unreachable, canRetry = true) }
+        val computer = f.backend.attempts
+        f.connected = FakeBackend().also { it.answers += { result("Stayed on the phone.") } }
+        f.controller.retry()
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Stayed on the phone."), f.target.inserted)
+        assertEquals("Nothing more goes to the computer", computer, f.backend.attempts)
     }
 
     @Test

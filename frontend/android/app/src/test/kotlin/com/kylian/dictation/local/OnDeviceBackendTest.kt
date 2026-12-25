@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -17,26 +18,21 @@ import java.nio.ByteOrder
 class OnDeviceBackendTest {
     @Test
     fun streamsPcmAppliesDictionaryAndRecordsHistory() = runBlocking {
-        val saved = mutableListOf<Pair<String, String>>()
-        val deliveries = mutableListOf<Pair<String, DeliveryOutcome>>()
+        val saved = mutableListOf<Triple<String, String, DeliveryOutcome>>()
+        val heard = mutableListOf<Short>()
         val decoder = object : SpeechDecoder {
             override fun warmUp() {}
-            override suspend fun decode(samples: ShortArray): List<Token> = listOf(
-                Token(" Hello", 5, 30, 0.99f),
-                Token(" Killian.", 35, 70, 0.99f),
-            )
+            override suspend fun decode(samples: ShortArray): List<Token> {
+                heard += samples.toList()
+                return listOf(Token(" Hello", 5, 30, 0.99f), Token(" Killian.", 35, 70, 0.99f))
+            }
         }
         val backend = OnDeviceBackend(
             engine = decoder,
             isReady = { true },
             isCpuSupported = { true },
             vocabularySnapshot = { listOf("Kylian") },
-            recordHistory = { raw, final ->
-                saved += raw to final
-                "local-1"
-            },
-            updateDelivery = { id, outcome -> deliveries += id to outcome },
-            removeHistory = {},
+            saveHistory = { raw, final, outcome -> saved += Triple(raw, final, outcome) },
         )
 
         val previews = mutableListOf<String>()
@@ -54,14 +50,15 @@ class OnDeviceBackendTest {
         pcm.close()
 
         val result = task.await()
-        assertEquals("local-1", result.id)
+        // 0x07D0 cut in half and put together wrongly would be a different number.
+        assertEquals(List(8_000) { 2_000.toShort() }, heard)
         assertEquals("Hello Kylian.", result.finalText)
         // The dictionary applies to the preview too, so words do not change when the text is inserted.
         assertEquals("Hello Kylian.", previews.last())
-        assertEquals(listOf("Hello Killian." to "Hello Kylian."), saved)
-
-        backend.reportDelivery("local-1", DeliveryOutcome.INSERTED)
-        assertEquals(listOf("local-1" to DeliveryOutcome.INSERTED), deliveries)
+        assertTrue("Nothing is stored before the text has been delivered", saved.isEmpty())
+        backend.reportDelivery(result.id, DeliveryOutcome.INSERTED)
+        backend.reportDelivery(result.id, DeliveryOutcome.INSERTED)
+        assertEquals(listOf(Triple("Hello Killian.", "Hello Kylian.", DeliveryOutcome.INSERTED)), saved)
     }
 
     @Test
@@ -75,9 +72,7 @@ class OnDeviceBackendTest {
             isReady = { false },
             isCpuSupported = { true },
             vocabularySnapshot = { emptyList() },
-            recordHistory = { _, _ -> "id" },
-            updateDelivery = { _, _ -> },
-            removeHistory = {},
+            saveHistory = { _, _, _ -> },
         )
         assertThrows(ModelNotReadyException::class.java) {
             runBlocking {
@@ -91,9 +86,7 @@ class OnDeviceBackendTest {
             isReady = { true },
             isCpuSupported = { true },
             vocabularySnapshot = { emptyList() },
-            recordHistory = { _, _ -> "id" },
-            updateDelivery = { _, _ -> },
-            removeHistory = {},
+            saveHistory = { _, _, _ -> },
         )
         val err = assertThrows(ApiException::class.java) {
             runBlocking {
@@ -105,5 +98,49 @@ class OnDeviceBackendTest {
             }
         }
         assertEquals("no_speech_detected", err.code)
+    }
+
+    private fun speaking(saveHistory: suspend (String, String, DeliveryOutcome) -> Unit) = OnDeviceBackend(
+        engine = object : SpeechDecoder {
+            override fun warmUp() {}
+            override suspend fun decode(samples: ShortArray) = listOf(Token(" Secret.", 5, 30, 0.99f))
+        },
+        isReady = { true },
+        isCpuSupported = { true },
+        vocabularySnapshot = { emptyList() },
+        saveHistory = saveHistory,
+    )
+
+    private fun recording() = PcmBuffer().apply {
+        append(ByteArray(16_000) { 9 }, 16_000)
+        close()
+    }
+
+    @Test
+    fun aPrivateOrReplacedDictationIsNeverStored() = runBlocking {
+        val backend = speaking { _, _, _ -> throw AssertionError("stored") }
+        val standard = DictationRequest(DictationMode.STANDARD, "default", null)
+        val private = backend.dictate(recording()) { standard }
+        backend.deleteHistory(private.id)
+        backend.reportDelivery(private.id, DeliveryOutcome.INSERTED)
+
+        val cancelled = backend.dictate(recording()) { standard }
+        backend.dictate(recording()) { standard }
+        backend.reportDelivery(cancelled.id, DeliveryOutcome.INSERTED)
+    }
+
+    @Test
+    fun fullStorageDoesNotLoseTheText() = runBlocking {
+        val backend = speaking { _, _, _ -> throw IllegalStateException("database or disk is full") }
+        val result = backend.dictate(recording()) { DictationRequest(DictationMode.STANDARD, "default", null) }
+        assertEquals("Secret.", result.finalText)
+        backend.reportDelivery(result.id, DeliveryOutcome.INSERTED)
+    }
+
+    @Test
+    fun neverPassesOffASpokenRequestAsTheComposedText() = runBlocking {
+        val result = speaking { _, _, _ -> }
+            .dictate(recording()) { DictationRequest(DictationMode.AI_COMPOSE, "default", null) }
+        assertTrue(result.composeFailed)
     }
 }

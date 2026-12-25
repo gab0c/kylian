@@ -183,23 +183,15 @@ class LocalHistoryStore(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : HistoryStore {
 
-    suspend fun record(rawText: String, finalText: String): String = withContext(ioDispatcher) {
-        val id = UUID.randomUUID().toString()
+    suspend fun record(rawText: String, finalText: String, outcome: DeliveryOutcome) {
         val values = ContentValues().apply {
-            put("id", id)
+            put("id", UUID.randomUUID().toString())
             put("created_at", utcTimestamp())
             put("raw_text", rawText)
             put("final_text", finalText)
-            putNull("delivery_status")
+            put("delivery_status", outcome.wire)
         }
-        db.writableDatabase.insertOrThrow("history", null, values)
-        id
-    }
-
-    suspend fun reportDelivery(id: String, outcome: DeliveryOutcome) = withContext(ioDispatcher) {
-        val values = ContentValues().apply { put("delivery_status", outcome.wire) }
-        db.writableDatabase.update("history", values, "id = ?", arrayOf(id))
-        Unit
+        withContext(ioDispatcher) { db.writableDatabase.insertOrThrow("history", null, values) }
     }
 
     override suspend fun history(limit: Int, offset: Int): HistoryPage = withContext(ioDispatcher) {

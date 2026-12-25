@@ -56,6 +56,7 @@ class ModelManager(
     private val openConnection: (String) -> HttpURLConnection = { url ->
         URL(url).openConnection() as HttpURLConnection
     },
+    private val sha256: suspend (File) -> String = ::sha256Of,
 ) {
     private val fsMutex = Mutex()
     private val mutableDownload = MutableStateFlow<ModelDownloadState>(ModelDownloadState.Idle)
@@ -151,7 +152,8 @@ class ModelManager(
 
         currentCoroutineContext().ensureActive()
         mutableDownload.value = ModelDownloadState.Verifying(model.id)
-        val actualHash = computeSha256(part)
+        val actualHash = sha256(part)
+        currentCoroutineContext().ensureActive()
         if (!actualHash.equals(model.sha256, ignoreCase = true) || part.length() != model.sizeBytes) {
             part.delete()
             throw DownloadFailedException(DownloadError.VERIFICATION_FAILED)
@@ -267,19 +269,6 @@ class ModelManager(
         }
     }
 
-    private fun computeSha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(BUFFER_BYTES)
-        FileInputStream(file).use { input ->
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
     private class DownloadFailedException(val reason: DownloadError) : IOException(reason.name)
 
     private companion object {
@@ -292,4 +281,18 @@ class ModelManager(
         const val HTTP_RANGE_NOT_SATISFIABLE = 416
         val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
     }
+}
+
+private suspend fun sha256Of(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    FileInputStream(file).use { input ->
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }

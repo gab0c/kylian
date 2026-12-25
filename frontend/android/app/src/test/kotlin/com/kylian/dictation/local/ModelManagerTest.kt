@@ -1,16 +1,17 @@
 package com.kylian.dictation.local
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import java.net.InetAddress
-import java.net.ServerSocket
 import kotlin.io.path.createTempDirectory
 
 class ModelManagerTest {
@@ -38,50 +39,65 @@ class ModelManagerTest {
         }
     }
 
+    /** A complete download, waiting to be checked. The file takes no space on the disk. */
+    private fun downloaded(dir: File) = File(dir, "${ParakeetModel.ULTRA.fileName}.part").also { part ->
+        java.io.RandomAccessFile(part, "rw").use { it.setLength(ParakeetModel.ULTRA.sizeBytes) }
+    }
+
+    private suspend fun eventually(condition: () -> Boolean) = withTimeout(30_000) { while (!condition()) delay(10) }
+
     @Test
-    fun detectsChecksumMismatchAndDeletesCorruptPartFile() = runBlocking {
+    fun rejectsAFileOfTheRightSizeWithTheWrongContents() = runBlocking {
         val dir = createTempDirectory("kylian-model-corrupt").toFile()
-        val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
         try {
-            val serverJob = launch(Dispatchers.IO) {
-                server.accept().use { socket ->
-                    val input = socket.getInputStream().bufferedReader()
-                    while (true) {
-                        val line = input.readLine() ?: break
-                        if (line.isEmpty()) break
-                    }
-                    val body = ByteArray(16) { 7 }
-                    socket.getOutputStream().apply {
-                        write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                        write(body)
-                        flush()
-                    }
-                }
-            }
-            val manager = ModelManager(
-                modelsDir = dir,
-                scope = this,
-                ioDispatcher = Dispatchers.IO,
-                allowLoopbackHttp = true,
-                availableBytes = { 2_000_000_000L },
-                openConnection = { _ ->
-                    java.net.URL("http://127.0.0.1:${server.localPort}/model.bin").openConnection() as java.net.HttpURLConnection
-                },
-            )
+            val part = downloaded(dir)
+            val manager = ModelManager(dir, this, Dispatchers.IO, availableBytes = { 2_000_000_000L })
             manager.startDownload(ParakeetModel.ULTRA)
-            repeat(100) {
-                if (manager.downloadState.value is ModelDownloadState.Failed) return@repeat
-                delay(20)
-            }
-            serverJob.join()
+            eventually { manager.downloadState.value is ModelDownloadState.Failed }
             assertEquals(
                 ModelDownloadState.Failed(ParakeetModel.ULTRA.id, DownloadError.VERIFICATION_FAILED),
                 manager.downloadState.value,
             )
-            assertFalse(File(dir, "${ParakeetModel.ULTRA.fileName}.part").exists())
+            assertFalse(part.exists())
             assertFalse(manager.isInstalled(ParakeetModel.ULTRA))
         } finally {
-            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancellingWhileTheDownloadIsCheckedDoesNotInstallIt() = runBlocking {
+        val dir = createTempDirectory("kylian-model-cancel").toFile()
+        try {
+            downloaded(dir)
+            val checking = CompletableDeferred<Unit>()
+            val finishCheck = CompletableDeferred<Unit>()
+            var cancelling = true
+            val manager = ModelManager(
+                dir,
+                this,
+                Dispatchers.IO,
+                availableBytes = { 2_000_000_000L },
+                sha256 = {
+                    // Even a check that cannot be interrupted must not end in an installed model.
+                    if (cancelling) withContext(NonCancellable) {
+                        checking.complete(Unit)
+                        finishCheck.await()
+                    }
+                    ParakeetModel.ULTRA.sha256
+                },
+            )
+            manager.startDownload(ParakeetModel.ULTRA)
+            checking.await()
+            manager.cancelDownload()
+            finishCheck.complete(Unit)
+            delay(200)
+            assertFalse(manager.isInstalled(ParakeetModel.ULTRA))
+
+            cancelling = false
+            manager.startDownload(ParakeetModel.ULTRA)
+            eventually { manager.isInstalled(ParakeetModel.ULTRA) }
+        } finally {
             dir.deleteRecursively()
         }
     }

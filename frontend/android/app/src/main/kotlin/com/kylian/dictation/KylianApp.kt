@@ -57,9 +57,7 @@ class KylianApp : Application() {
             isReady = { modelManager.isInstalled(preferences.settings.value.localModel) },
             isCpuSupported = { parakeetEngine.isCpuSupported },
             vocabularySnapshot = localVocabulary::snapshot,
-            recordHistory = localHistory::record,
-            updateDelivery = localHistory::reportDelivery,
-            removeHistory = localHistory::deleteHistory,
+            saveHistory = localHistory::record,
         )
     }
 

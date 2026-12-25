@@ -45,7 +45,7 @@ class DictationController(
     private val connect: () -> DictationBackend,
     private val copyToClipboard: (String) -> Unit,
 ) {
-    private class Session(val backend: DictationBackend, @Volatile var request: DictationRequest) {
+    private class Session(var backend: DictationBackend, @Volatile var request: DictationRequest) {
         /** Where the text will go. */
         var focus: Any? = null
             private set
@@ -147,6 +147,8 @@ class DictationController(
         val allowed = (now is DictationState.Failed && now.canRetry) || (now is DictationState.Transcribing && now.slow)
         if (!allowed || !current.audio.isClosed) return
         current.job?.cancel()
+        // The user may have chosen this phone instead of the computer, or the other way round, since.
+        current.backend = connect()
         current.aimAt(target)
         mutableState.value = DictationState.Transcribing(current.request.mode)
         current.job = scope.launch { transcribeAndDeliver(current) { send(current) } }

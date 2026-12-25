@@ -3,11 +3,13 @@ package com.kylian.dictation.local
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.DeliveryOutcome
 import com.kylian.dictation.api.DictationBackend
+import com.kylian.dictation.api.DictationMode
 import com.kylian.dictation.api.DictationRequest
 import com.kylian.dictation.api.DictationResult
 import com.kylian.dictation.api.Health
 import com.kylian.dictation.audio.AudioFormat
 import com.kylian.dictation.audio.PcmBuffer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -16,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.UUID
 
 /**
  * Runs Kylian's dictation pipeline completely on the phone: streams PCM chunks into [LiveTranscriber],
@@ -26,11 +29,16 @@ class OnDeviceBackend(
     private val isReady: () -> Boolean,
     private val isCpuSupported: () -> Boolean,
     private val vocabularySnapshot: suspend () -> List<String>,
-    private val recordHistory: suspend (rawText: String, finalText: String) -> String,
-    private val updateDelivery: suspend (id: String, outcome: DeliveryOutcome) -> Unit,
-    private val removeHistory: suspend (id: String) -> Unit,
+    private val saveHistory: suspend (rawText: String, finalText: String, outcome: DeliveryOutcome) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : DictationBackend {
+    private class Unsaved(val id: String, val rawText: String, val finalText: String)
+
+    /**
+     * The latest transcript. It is saved only once it has been delivered, so a dictation that was
+     * cancelled or meant for a private field never reaches the phone's storage.
+     */
+    private var unsaved: Unsaved? = null
 
     override suspend fun health(): Health {
         val ready = isReady() && isCpuSupported()
@@ -48,27 +56,42 @@ class OnDeviceBackend(
         }
         if (!isReady()) throw ModelNotReadyException()
 
-        val terms = vocabularySnapshot()
+        unsaved = null
+        val terms = try {
+            vocabularySnapshot()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            emptyList()
+        }
         val rawText = try {
             transcribeStreaming(audio) { onPreview(VocabularyCorrector.apply(it, terms)) }
         } catch (_: NoSpeechException) {
             throw ApiException("no_speech_detected", "No speech detected")
         }
 
-        // Preserve DictationBackend contract: read final request settings once audio is complete.
-        request()
-
-        val finalText = VocabularyCorrector.apply(rawText, terms)
-        val id = recordHistory(rawText, finalText)
-        return DictationResult(id = id, finalText = finalText, composeFailed = false)
+        val result = Unsaved(UUID.randomUUID().toString(), rawText, VocabularyCorrector.apply(rawText, terms))
+        unsaved = result
+        // Only a computer can compose. A recording made for that can end up here if the user switched
+        // to this phone before trying again, and the spoken request is not the text they want.
+        val composeFailed = request().mode == DictationMode.AI_COMPOSE
+        return DictationResult(id = result.id, finalText = result.finalText, composeFailed = composeFailed)
     }
 
+    /** The user has the text by now, so a full or damaged storage must not turn into an error. */
     override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome) {
-        updateDelivery(id, outcome)
+        val delivered = unsaved?.takeIf { it.id == id } ?: return
+        unsaved = null
+        try {
+            saveHistory(delivered.rawText, delivered.finalText, outcome)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) { // SQLite reports every problem this way.
+        }
     }
 
     override suspend fun deleteHistory(id: String) {
-        removeHistory(id)
+        if (unsaved?.id == id) unsaved = null
     }
 
     private suspend fun transcribeStreaming(audio: PcmBuffer, onText: (String) -> Unit): String = coroutineScope {

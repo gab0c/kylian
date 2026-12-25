@@ -146,7 +146,7 @@ class LiveTranscriberTest {
     private fun TestScope.transcribing(
         decoder: SpeechDecoder,
         channel: Channel<ShortArray>,
-        userDone: CompletableDeferred<Unit> = CompletableDeferred(),
+        userDone: CompletableDeferred<Int> = CompletableDeferred(),
         onText: (String) -> Unit = {},
     ) = async {
         LiveTranscriber.transcribe(decoder, channel, userDone, onText) { testScheduler.currentTime * 1_000_000 }
@@ -191,14 +191,14 @@ class LiveTranscriberTest {
     @Test
     fun returnsAtOnceWhenDoneIsTappedAfterThePassHasFinished() = runTest {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
-        val userDone = CompletableDeferred<Unit>()
+        val userDone = CompletableDeferred<Int>()
         val shown = mutableListOf<String>()
         val job = transcribing(SlowToneDecoder(), channel, userDone, shown::add)
         speak(channel, concat(silence(400), tone(300, 2_000), silence(600))).join()
         assertEquals(listOf("w2000."), shown)
         // The channel stays open: nothing waits for the rest of the recording.
         val tapped = testScheduler.currentTime
-        userDone.complete(Unit)
+        userDone.complete(0)
         assertEquals("w2000.", job.await())
         assertEquals(tapped, testScheduler.currentTime)
     }
@@ -224,12 +224,12 @@ class LiveTranscriberTest {
     @Test
     fun checksTheLastWordsAgainWithMoreContextWhileTheUserPauses() = runTest {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
-        val userDone = CompletableDeferred<Unit>()
+        val userDone = CompletableDeferred<Int>()
         val calls = mutableListOf<Int>()
         val shown = mutableListOf<String>()
         val job = transcribing(shortSighted(calls), channel, userDone, shown::add)
         speak(channel, concat(sentence(), silence(1_500))).join()
-        userDone.complete(Unit)
+        userDone.complete(0)
         assertEquals("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 w9000.", job.await())
         assertTrue("The quick pass comes first: $shown", shown.any { it.endsWith("w8000 poll.") })
     }
@@ -237,25 +237,71 @@ class LiveTranscriberTest {
     @Test
     fun neverMakesTheUserWaitForTheSecondCheck() = runTest {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
-        val userDone = CompletableDeferred<Unit>()
+        val userDone = CompletableDeferred<Int>()
         val shown = mutableListOf<String>()
         val job = transcribing(shortSighted(mutableListOf()), channel, userDone, shown::add)
         val speaker = speak(channel, concat(sentence(), silence(1_500)))
         withTimeout(10_000) { while (shown.none { it.endsWith("w8000 poll.") }) delay(10) }
         val tapped = testScheduler.currentTime
-        userDone.complete(Unit)
+        userDone.complete(0)
         assertEquals("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 poll.", job.await())
         assertEquals(tapped, testScheduler.currentTime)
         speaker.cancel()
     }
 
     @Test
+    fun readsEverythingRecordedBeforeDoneEvenIfItIsBehind() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val userDone = CompletableDeferred<Int>()
+        val job = transcribing(SlowToneDecoder(), channel, userDone)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(600))).join()
+        // The user went on to say more and tapped Done, but none of that has arrived here yet.
+        val rest = concat(tone(300, 3_000), silence(200))
+        userDone.complete(ms(1_300) + rest.size)
+        delay(500)
+        assertTrue(job.isActive)
+        speak(channel, rest).join()
+        assertEquals("w2000 w3000.", job.await())
+    }
+
+    /** Hears nothing of the last word in the pass that checks the quick one. */
+    @Test
+    fun theSecondCheckNeverLosesWords() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val userDone = CompletableDeferred<Int>()
+        val shown = mutableListOf<String>()
+        val slow = SlowToneDecoder()
+        var forgetful = 0
+        val decoder = object : SpeechDecoder by slow {
+            override suspend fun decode(samples: ShortArray): List<Token> {
+                val again = shown.any { it.endsWith("w9000.") }
+                val tokens = slow.decode(samples)
+                if (again) forgetful++
+                return if (again) tokens.filter { it.text != " w9000" } else tokens
+            }
+        }
+        val job = transcribing(decoder, channel, userDone, shown::add)
+        speak(channel, concat(sentence(), silence(1_500))).join()
+        userDone.complete(0)
+        assertEquals("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 w9000.", job.await())
+        assertEquals("The check did run", 1, forgetful)
+    }
+
+    @Test
+    fun aRepeatedWordIsNotMistakenForTheOverlap() {
+        fun word(text: String, start: Int) = Token(" $text", start, start + 14, 0.95f)
+        val earlier = listOf(word("turn", 60), word("right", 100), word("right", 116))
+        assertEquals(null, LiveTranscriber.joint(earlier, listOf(word("right", 116), word("now", 150))))
+        assertEquals(1 to 1, LiveTranscriber.joint(earlier, listOf(word("turn", 60), word("left", 100))))
+    }
+
+    @Test
     fun waitsForTheTailWhenDoneIsTappedInTheMiddleOfAWord() = runTest {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
-        val userDone = CompletableDeferred<Unit>()
+        val userDone = CompletableDeferred<Int>()
         val job = transcribing(SlowToneDecoder(), channel, userDone)
         speak(channel, concat(silence(400), tone(300, 2_000), silence(300), tone(100, 3_000))).join()
-        userDone.complete(Unit)
+        userDone.complete(0)
         speak(channel, tone(80, 4_000)).join()
         channel.close()
         assertEquals("w2000 w4000.", job.await())

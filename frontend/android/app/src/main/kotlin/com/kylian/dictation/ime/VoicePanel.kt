@@ -79,7 +79,7 @@ class VoicePanel(context: Context, private val actions: Actions) {
         val resources = view.resources
         message.text = messageFor(state, context)
         // The words themselves show that Kylian is listening, but not that something needs a tap.
-        val showText = text.isNotEmpty() &&
+        val showText = text.isNotEmpty() && !context.passwordField &&
             (state is DictationState.Listening || (state is DictationState.Transcribing && !state.slow))
         if (preview.text.toString() != text) preview.text = text
         previewScroll.visibility = if (showText) View.VISIBLE else View.INVISIBLE
