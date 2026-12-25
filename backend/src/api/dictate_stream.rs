@@ -305,7 +305,8 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                 }
             }
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                // Audio sent before the client stopped can still arrive after it said so.
+                Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Text(text))) => {
                     if matches!(serde_json::from_str::<ClientMessage>(&text), Ok(ClientMessage::Cancel)) {
                         return;

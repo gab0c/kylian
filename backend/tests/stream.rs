@@ -207,22 +207,33 @@ async fn spawn_server(
 ) -> (String, Arc<MemoryHistory>, Arc<MockAudio>) {
     let history = Arc::new(MemoryHistory::default());
     let audio = Arc::new(MockAudio::new());
-    let state = AppState {
+    let mut state = test_state(config, live_enabled);
+    state.audio = audio.clone();
+    state.history = history.clone();
+    (serve(state).await, history, audio)
+}
+
+fn test_state(config: AppConfig, live_enabled: bool) -> AppState {
+    AppState {
         processing_permits: Arc::new(Semaphore::new(config.server.max_concurrent_jobs)),
         config: Arc::new(config),
-        audio: audio.clone(),
+        audio: Arc::new(MockAudio::new()),
         transcription: Arc::new(MockTranscription { live_enabled }),
         rewrite: Arc::new(MockRewrite),
         vocabulary: None,
-        history: history.clone(),
+        history: Arc::new(MemoryHistory::default()),
         started_at: std::time::Instant::now(),
-    };
+    }
+}
+
+/// Returns the URL of `/v1/dictate/stream`.
+async fn serve(state: AppState) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         axum::serve(listener, build_router(state)).await.unwrap();
     });
-    (format!("ws://{addr}/v1/dictate/stream"), history, audio)
+    format!("ws://{addr}/v1/dictate/stream")
 }
 
 fn pcm_bytes(samples: &[i16]) -> Vec<u8> {
@@ -331,6 +342,37 @@ async fn falls_back_to_batch_transcription_when_live_is_unavailable() {
         vec![44 + audio_bytes.len() as u64]
     );
     assert_eq!(history.jobs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn audio_that_arrives_after_stop_is_ignored() {
+    let state = test_state(AppConfig::default(), false);
+    // The backend can't finish until this is released.
+    let busy = state.processing_permits.clone().acquire_owned().await;
+    let (mut ws, _) = connect_async(serve(state).await).await.unwrap();
+    for message in [
+        Message::Text(json!({ "type": "start" }).to_string()),
+        Message::Binary(spoken_phrase_pcm()),
+        Message::Text(json!({ "type": "stop" }).to_string()),
+        Message::Binary(spoken_phrase_pcm()),
+        Message::Ping(b"late audio was read".to_vec()),
+    ] {
+        ws.send(message).await.unwrap();
+    }
+    assert_eq!(next_json(&mut ws).await["type"], "ready");
+    let answer = ws.next().await.expect("the connection should stay open");
+    assert_eq!(
+        answer.unwrap(),
+        Message::Pong(b"late audio was read".to_vec())
+    );
+
+    drop(busy);
+    let final_msg = next_json(&mut ws).await;
+    assert_eq!(final_msg["type"], "final");
+    assert_eq!(
+        final_msg["dictation"]["final_text"],
+        "Fallback Batch Transcript"
+    );
 }
 
 #[tokio::test]
