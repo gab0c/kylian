@@ -10,13 +10,14 @@ use std::{
 
 use pulseaudio::{protocol, Client, ClientError, RecordStream};
 use thiserror::Error;
+use tokio::sync::Notify;
 
 const SAMPLE_RATE: u32 = 16_000;
 const FRAGMENT_BYTES: u32 = SAMPLE_RATE * 2 / 50; // 20 ms
 const COOKIE_BYTES: usize = 256;
 const START_TIMEOUT: Duration = Duration::from_secs(5);
-/// Audio still on its way from the device when the key is released. Without it
-/// the end of the last word is cut off.
+/// Audio still on its way from the device when recording stops. Without it the
+/// end of the last word is cut off.
 const TAIL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Error)]
@@ -31,6 +32,91 @@ pub enum MicrophoneError {
     NoAudio,
 }
 
+/// 16 kHz mono s16le PCM bytes captured so far. A live stream reader follows
+/// along while the full recording stays available for HTTP fallback.
+#[derive(Clone, Default)]
+pub struct PcmBuffer {
+    inner: Arc<PcmBufferInner>,
+}
+
+#[derive(Default)]
+struct PcmBufferInner {
+    state: Mutex<PcmState>,
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct PcmState {
+    bytes: Vec<u8>,
+    closed: bool,
+}
+
+impl PcmBuffer {
+    pub fn push(&self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.closed {
+            return;
+        }
+        state.bytes.extend_from_slice(chunk);
+        drop(state);
+        self.inner.changed.notify_waiters();
+    }
+
+    pub fn close(&self) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        drop(state);
+        self.inner.changed.notify_waiters();
+    }
+
+    /// Waits for new PCM bytes starting at `offset`, or returns `None` once the
+    /// buffer is closed and completely drained.
+    pub async fn read_next(&self, offset: &mut usize) -> Option<Vec<u8>> {
+        loop {
+            let notified = self.inner.changed.notified();
+            {
+                let state = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if state.bytes.len() > *offset {
+                    let chunk = state.bytes[*offset..].to_vec();
+                    *offset = state.bytes.len();
+                    return Some(chunk);
+                }
+                if state.closed {
+                    return None;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    pub fn to_wav(&self) -> Result<Vec<u8>, MicrophoneError> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.bytes.is_empty() {
+            return Err(MicrophoneError::NoAudio);
+        }
+        encode_wav(&state.bytes).map_err(|_| MicrophoneError::NoAudio)
+    }
+}
+
 pub trait Microphone {
     type Recording: Recording;
 
@@ -40,7 +126,10 @@ pub trait Microphone {
 
 /// An active recording. Dropping it releases the microphone and the audio.
 pub trait Recording {
-    /// Stops recording and returns a WAV file.
+    /// Returns the shared PCM buffer receiving live audio while recording.
+    fn buffer(&self) -> PcmBuffer;
+
+    /// Stops recording, closes the buffer, and returns a WAV file.
     fn finish(self) -> impl Future<Output = Result<Vec<u8>, MicrophoneError>>;
 }
 
@@ -48,10 +137,16 @@ pub trait Recording {
 pub struct DefaultMicrophone;
 
 pub struct PulseRecording {
-    stream: RecordStream,
+    stream: Option<RecordStream>,
     // Dropping the client would end the stream.
     _client: Client,
-    pcm: Arc<Mutex<Vec<u8>>>,
+    buffer: PcmBuffer,
+}
+
+impl Drop for PulseRecording {
+    fn drop(&mut self) {
+        self.buffer.close();
+    }
 }
 
 impl Microphone for DefaultMicrophone {
@@ -94,8 +189,8 @@ async fn open() -> Result<PulseRecording, MicrophoneError> {
         return Err(MicrophoneError::NotFound);
     }
 
-    let pcm = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&pcm);
+    let buffer = PcmBuffer::default();
+    let sink = buffer.clone();
     let params = protocol::RecordStreamParams {
         source_index: Some(source.index),
         sample_spec: protocol::SampleSpec {
@@ -116,9 +211,7 @@ async fn open() -> Result<PulseRecording, MicrophoneError> {
     };
     let stream = client
         .create_record_stream(params, move |data: &[u8]| {
-            sink.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(data);
+            sink.push(data);
         })
         .await
         .map_err(|_| MicrophoneError::Unavailable)?;
@@ -127,22 +220,25 @@ async fn open() -> Result<PulseRecording, MicrophoneError> {
         .await
         .map_err(|_| MicrophoneError::Unavailable)?;
     Ok(PulseRecording {
-        stream,
+        stream: Some(stream),
         _client: client,
-        pcm,
+        buffer,
     })
 }
 
 impl Recording for PulseRecording {
-    async fn finish(self) -> Result<Vec<u8>, MicrophoneError> {
+    fn buffer(&self) -> PcmBuffer {
+        self.buffer.clone()
+    }
+
+    async fn finish(mut self) -> Result<Vec<u8>, MicrophoneError> {
         tokio::time::sleep(TAIL).await;
         // The sound is already captured, so a failed goodbye does not matter.
-        let _ = tokio::time::timeout(TAIL, self.stream.delete()).await;
-        let pcm = std::mem::take(&mut *self.pcm.lock().unwrap_or_else(PoisonError::into_inner));
-        if pcm.is_empty() {
-            return Err(MicrophoneError::NoAudio);
+        if let Some(stream) = self.stream.take() {
+            let _ = tokio::time::timeout(TAIL, stream.delete()).await;
         }
-        encode_wav(&pcm).map_err(|_| MicrophoneError::NoAudio)
+        self.buffer.close();
+        self.buffer.to_wav()
     }
 }
 
@@ -180,5 +276,28 @@ mod tests {
         assert_eq!(reader.spec().channels, 1);
         let samples: Vec<i16> = reader.samples().map(Result::unwrap).collect();
         assert_eq!(samples, [0, 1, -1, i16::MAX, i16::MIN]);
+    }
+
+    #[tokio::test]
+    async fn pcm_buffer_streams_chunks_and_keeps_full_wav() {
+        let buffer = PcmBuffer::default();
+        let producer = buffer.clone();
+        let handle = tokio::spawn(async move {
+            producer.push(&[1, 0, 2, 0]);
+            tokio::task::yield_now().await;
+            producer.push(&[3, 0, 4, 0]);
+            producer.close();
+        });
+        let mut offset = 0;
+        let mut received = Vec::new();
+        while let Some(chunk) = buffer.read_next(&mut offset).await {
+            received.extend_from_slice(&chunk);
+        }
+        handle.await.unwrap();
+        assert_eq!(received, [1, 0, 2, 0, 3, 0, 4, 0]);
+        let wav = buffer.to_wav().unwrap();
+        let mut reader = hound::WavReader::new(Cursor::new(wav)).unwrap();
+        let samples: Vec<i16> = reader.samples().map(Result::unwrap).collect();
+        assert_eq!(samples, [1, 2, 3, 4]);
     }
 }

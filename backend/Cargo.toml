@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 async-trait = "0.1"
-axum = { version = "0.7", features = ["multipart"] }
+axum = { version = "0.7", features = ["multipart", "ws"] }
 bytes = "1"
 caseless = "0.2"
 chrono = { version = "0.4", features = ["serde", "clock"] }
@@ -29,7 +29,9 @@ uuid = { version = "1", features = ["serde", "v4"] }
 which = "6"
 
 [dev-dependencies]
+futures-util = "0.3"
 http-body-util = "0.1"
 serial_test = "3"
 tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = "0.24"
 tower = { version = "0.5", features = ["util"] }

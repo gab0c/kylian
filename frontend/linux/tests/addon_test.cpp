@@ -231,6 +231,33 @@ public:
         });
         FCITX_ASSERT(committed() == "slow text");
 
+        begin("live preview updates the popup while speaking and finalizing",
+              "preview");
+        tap(Hotkey);
+        waitFor([this] { return status() == "Listening: First words and café 🎉"; });
+        FCITX_ASSERT(committed().empty()) << "preview never touches the document";
+        tap(Hotkey);
+        waitFor([this] { return status() == "First words and café 🎉 …"; });
+        expect("First words and café 🎉!", "stop\ninserted\n");
+        FCITX_ASSERT(status().empty());
+
+        begin("Escape cancels a live preview without inserting anything",
+              "preview");
+        tap(Hotkey);
+        waitFor([this] { return status() == "Listening: First words and café 🎉"; });
+        FCITX_ASSERT(press(Escape));
+        FCITX_ASSERT(release(Escape));
+        expect("", "cancelled\n");
+        FCITX_ASSERT(status().empty());
+
+        begin("long live previews are clipped cleanly on a UTF-8 word boundary",
+              "longpreview");
+        tap(Hotkey);
+        waitFor([this] { return status().rfind("Listening: …", 0) == 0; });
+        FCITX_ASSERT(status().find("café 🎉") != std::string::npos) << status();
+        tap(Hotkey);
+        expect("long final", "stop\ninserted\n");
+
         begin("a text field that is closed while recording");
         press(Hotkey);
         std::this_thread::sleep_for(350ms);

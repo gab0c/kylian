@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <memory>
@@ -101,6 +102,32 @@ void tell(const UnixFD &helper, std::string_view command) {
 void showStatus(InputContext *ic, const std::string &status) {
     ic->inputPanel().setAuxUp(status.empty() ? Text() : Text(status));
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+}
+
+// Keeps the cursor popup compact during long dictations by showing the tail
+// on a UTF-8 word boundary.
+std::string clipPreview(std::string_view text) {
+    constexpr size_t MaxChars = 72;
+    constexpr size_t KeepChars = 70;
+    std::vector<size_t> starts;
+    starts.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) {
+            starts.push_back(i);
+        }
+    }
+    if (starts.size() <= MaxChars) {
+        return std::string(text);
+    }
+    size_t cutIndex = starts.size() - KeepChars;
+    const size_t searchEnd = std::min(starts.size(), cutIndex + 16);
+    for (size_t i = cutIndex; i < searchEnd; ++i) {
+        if (text[starts[i]] == ' ' && i + 1 < starts.size()) {
+            cutIndex = i + 1;
+            break;
+        }
+    }
+    return "…" + std::string(text.substr(starts[cutIndex]));
 }
 
 void insert(InputContext *ic, const std::string &text) {
@@ -231,6 +258,8 @@ private:
         }
         target_ = ic->watch();
         inbox_.clear();
+        preview_.clear();
+        listening_ = false;
         state_ = State::Holding;
         helperEvents_ = instance_->eventLoop().addIOEvent(
             helper_.fd(), IOEventFlag::In,
@@ -291,8 +320,23 @@ private:
     void transcribe() {
         tell(helper_, Stop);
         state_ = State::Transcribing;
-        if (auto *ic = target_.get()) {
-            showStatus(ic, "…");
+        updateStatus();
+    }
+
+    void updateStatus() {
+        auto *ic = target_.get();
+        if (!ic) {
+            return;
+        }
+        if (isRecording()) {
+            if (!preview_.empty()) {
+                showStatus(ic, "Listening: " + clipPreview(preview_));
+            } else if (listening_) {
+                showStatus(ic, "Listening…");
+            }
+        } else if (state_ == State::Transcribing) {
+            showStatus(ic,
+                       preview_.empty() ? "…" : clipPreview(preview_) + " …");
         }
     }
 
@@ -318,12 +362,15 @@ private:
     }
 
     void onHelperMessage(std::string_view message) {
+        constexpr std::string_view preview = "preview:";
         constexpr std::string_view text = "text:";
         constexpr std::string_view error = "error:";
         if (message == "listening") {
-            if (auto *ic = target_.get(); ic && isRecording()) {
-                showStatus(ic, "Listening…");
-            }
+            listening_ = true;
+            updateStatus();
+        } else if (message.substr(0, preview.size()) == preview) {
+            preview_ = std::string(message.substr(preview.size()));
+            updateStatus();
         } else if (message.substr(0, text.size()) == text) {
             onText(std::string(message.substr(text.size())));
         } else if (message.substr(0, error.size()) == error) {
@@ -350,6 +397,8 @@ private:
     // Ends the dictation. The helper stops once the returned socket is gone.
     UnixFD finish() {
         state_ = State::Idle;
+        listening_ = false;
+        preview_.clear();
         // This can run inside the event's own callback, so it stays allocated
         // until the next dictation.
         helperEvents_->setEnabled(false);
@@ -385,6 +434,8 @@ private:
     bool hotkeyIsModifier_ = false;
 
     State state_ = State::Idle;
+    bool listening_ = false;
+    std::string preview_;
     std::chrono::steady_clock::time_point pressedAt_;
     // The field that receives the text. Empty once the user has left it.
     TrackableObjectReference<InputContext> target_;
