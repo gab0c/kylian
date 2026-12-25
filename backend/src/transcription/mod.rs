@@ -1,9 +1,12 @@
+mod cli;
+pub mod parakeet_cli;
 pub mod whisper_cli;
 
 use async_trait::async_trait;
 
 use crate::{audio::PreparedAudio, errors::TranscriptionError};
 
+pub use parakeet_cli::ParakeetCliTranscriptionEngine;
 pub use whisper_cli::WhisperCliTranscriptionEngine;
 
 #[derive(Clone, Debug)]

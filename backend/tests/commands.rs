@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use local_dictation_backend::{
     audio::FfmpegAudioProcessor,
     config::{AudioConfig, ServerConfig, TranscriptionConfig},
-    transcription::WhisperCliTranscriptionEngine,
+    transcription::{ParakeetCliTranscriptionEngine, WhisperCliTranscriptionEngine},
 };
 
 #[test]
@@ -49,6 +49,33 @@ fn whisper_command_uses_fixed_arguments() {
     .map(String::from)
     .collect();
     assert_eq!(args, expected);
+}
+
+#[test]
+fn parakeet_command_uses_fixed_arguments() {
+    let config = TranscriptionConfig {
+        engine: "parakeet".to_string(),
+        model_path: "/models/parakeet.bin".to_string(),
+        ..TranscriptionConfig::default()
+    };
+    let engine = ParakeetCliTranscriptionEngine::new(config);
+    let args = engine.command_args(
+        &PathBuf::from("/tmp/prepared.wav"),
+        &PathBuf::from("/tmp/transcript"),
+    );
+    assert_eq!(
+        args,
+        [
+            "--model",
+            "/models/parakeet.bin",
+            "--file",
+            "/tmp/prepared.wav",
+            "--output-txt",
+            "--output-file",
+            "/tmp/transcript",
+            "--no-prints",
+        ]
+    );
 }
 
 #[test]

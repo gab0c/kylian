@@ -74,6 +74,8 @@ pub enum TranscriptionError {
     ModelMissing,
     #[error("transcription timed out after {0:?}")]
     Timeout(Duration),
+    #[error("no speech detected")]
+    NoSpeechDetected,
     #[error("transcription failed")]
     Failed,
     #[error("invalid language")]
@@ -159,7 +161,8 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "Invalid audio upload",
             ),
-            Self::Audio(AudioError::NoSpeechDetected) => (
+            Self::Audio(AudioError::NoSpeechDetected)
+            | Self::Transcription(TranscriptionError::NoSpeechDetected) => (
                 "no_speech_detected",
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "No speech was detected. Check the selected microphone and try again.",

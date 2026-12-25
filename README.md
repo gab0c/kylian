@@ -44,7 +44,7 @@ For the complete macOS workflow:
 - A Swift 6.2 toolchain and Xcode Command Line Tools, including `swift` and `codesign`.
 - Rust stable with `cargo`.
 - FFmpeg on `PATH`, or `LOCAL_DICTATION_FFMPEG_BINARY` pointing to it.
-- `whisper-cli` and a compatible `ggml-*.bin` model.
+- `whisper-cli` and a compatible `ggml-*.bin` model, or `parakeet-cli` and a [Parakeet model](#parakeet).
 - `git`, CMake, and `curl` for the included whisper.cpp bootstrap.
 - Not required for Standard Dictation; required for AI Compose and AI Compose regeneration: Ollama running locally with the configured model.
 
@@ -166,6 +166,7 @@ export LOCAL_DICTATION_CONFIG=/path/to/config.toml
 export LOCAL_DICTATION_HOST=127.0.0.1
 export LOCAL_DICTATION_PORT=8787
 export LOCAL_DICTATION_FFMPEG_BINARY=ffmpeg
+export LOCAL_DICTATION_TRANSCRIPTION_ENGINE=whisper_cpp
 export LOCAL_DICTATION_WHISPER_BINARY=/path/to/whisper-cli
 export LOCAL_DICTATION_WHISPER_MODEL=/path/to/ggml-base.en.bin
 export LOCAL_DICTATION_OLLAMA_URL=http://127.0.0.1:11434
@@ -175,6 +176,25 @@ export LOCAL_DICTATION_HISTORY_ENABLED=true
 ```
 
 The service binds to `127.0.0.1:8787` by default. Non-loopback Ollama URLs are rejected. A non-loopback server bind requires explicit configuration and produces a warning.
+
+### Parakeet
+
+`engine = "parakeet"` uses NVIDIA's Parakeet TDT 0.6B v3 through `parakeet-cli`, which the bootstrap already builds next to `whisper-cli`. Whisper always processes a 30-second window, while Parakeet's work grows with the recording, so short dictations finish sooner on a CPU. On a 2013 laptop CPU a 4-second recording took 1.6 s instead of 2.9 s with `base.en`, but a 67-second one took 21 s instead of 14 s. It covers 25 European languages and detects which one is spoken; a request for any other language returns `invalid_language`.
+
+```bash
+cd ~/.local/share/local-dictation/whisper.cpp
+curl -L -o models/ggml-parakeet-tdt-0.6b-v3-q4_k.bin \
+  https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q4_k.bin
+```
+
+```toml
+[transcription]
+engine = "parakeet"
+binary_path = "/path/to/whisper.cpp/build/bin/parakeet-cli"
+model_path = "/path/to/whisper.cpp/models/ggml-parakeet-tdt-0.6b-v3-q4_k.bin"
+```
+
+Other Parakeet models that `parakeet-cli` can load work the same way. [Parakeet Ultra](https://huggingface.co/AshBuk/dabri-models), a third-party conversion of Moondream's fine-tune, is as fast and the same size, and copes much better with people talking in the background.
 
 Startup also enforces resource-safety caps: `max_upload_bytes` may not exceed
 100 MiB, `max_audio_duration_seconds` may not exceed 3600, and
