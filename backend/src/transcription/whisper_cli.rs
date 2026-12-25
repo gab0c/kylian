@@ -21,6 +21,9 @@ impl WhisperCliTranscriptionEngine {
         Self { config }
     }
 
+    /// Leaves out `--no-timestamps`, which does more than its name says. Whisper works in windows of
+    /// 30 seconds, and without timestamps it can't tell where in the window its text ended, so it
+    /// loses whatever follows. The text file never contains timestamps.
     pub fn command_args<'a>(
         &self,
         wav_path: &'a Path,
@@ -39,7 +42,6 @@ impl WhisperCliTranscriptionEngine {
             "--output-file".to_string(),
             output_prefix.to_string_lossy().into_owned(),
             "--no-prints".to_string(),
-            "--no-timestamps".to_string(),
         ];
         if !vocabulary.is_empty()
             && vocabulary.len() <= ENTRY_LIMIT

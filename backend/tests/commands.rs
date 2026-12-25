@@ -44,7 +44,6 @@ fn whisper_command_uses_fixed_arguments() {
         "--output-file",
         "/tmp/transcript",
         "--no-prints",
-        "--no-timestamps",
     ]
     .into_iter()
     .map(String::from)

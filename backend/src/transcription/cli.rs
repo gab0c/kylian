@@ -70,14 +70,15 @@ pub(super) fn command(config: &TranscriptionConfig) -> Command {
     command
 }
 
-/// whisper.cpp writes one line per segment, with the marker `[BLANK_AUDIO]` for a segment without
-/// speech. Parakeet writes nothing. Neither is something the user said.
+/// whisper.cpp writes one line per segment, which can end in the middle of a sentence. The next one
+/// starts with a space if the language uses them, so joining the lines gives the text as spoken. A
+/// segment without speech has the marker `[BLANK_AUDIO]`. Parakeet writes nothing. Neither is
+/// something the user said.
 fn normalize_transcript(output: &str) -> Result<String, TranscriptionError> {
     let text = output
         .lines()
         .filter(|line| line.trim() != "[BLANK_AUDIO]")
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect::<String>()
         .trim()
         .to_string();
     if text.is_empty() {
@@ -107,10 +108,14 @@ mod tests {
     }
 
     #[test]
-    fn trims_and_normalizes_output() {
+    fn joins_segments_into_running_text() {
         assert_eq!(
-            normalize_transcript("  first line\r\nsecond line \n").unwrap(),
-            "first line\nsecond line"
+            normalize_transcript(" Before you send\r\n it, check\r\n the invoice. \r\n").unwrap(),
+            "Before you send it, check the invoice."
+        );
+        assert_eq!(
+            normalize_transcript("今日は\n晴れです\n").unwrap(),
+            "今日は晴れです"
         );
         assert_eq!(
             normalize_transcript(" Hello.\n [BLANK_AUDIO]\n").unwrap(),
