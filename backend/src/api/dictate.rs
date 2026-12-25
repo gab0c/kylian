@@ -11,19 +11,21 @@ use uuid::Uuid;
 
 use crate::{
     api::models::{ClientMetadata, DictateResponse},
-    audio::{extension_for_content_type, is_supported_content_type, UploadedAudio},
+    audio::{extension_for_content_type, is_supported_content_type, UploadedAudio, WavStream},
     config::{validate_language, validate_ollama_model},
     errors::{ApiError, AudioError, HistoryError, TranscriptionError},
     history::{
         CleanupOutcome, ComposeOutcome, DeliveryStatus, DictationJob, DictationMode, Timings,
     },
     profiles::Profile,
+    transcription::{LiveTranscription, TranscriptionResult},
     AppState,
 };
 
 #[derive(Default)]
 struct DictateForm {
     audio: Option<UploadedAudio>,
+    live: Option<LiveTranscription>,
     mode: Option<String>,
     profile: Option<String>,
     language: Option<String>,
@@ -43,7 +45,15 @@ pub async fn dictate(
             ApiError::InvalidRequest
         }
     })?;
-    let mut form = parse_multipart(multipart, state.config.server.max_upload_bytes).await?;
+    // One snapshot for the whole request, so a change applies from the next dictation.
+    let vocabulary = match &state.vocabulary {
+        Some(repo) => repo.snapshot().await.unwrap_or_else(|_| {
+            tracing::warn!("Vocabulary read failed, continuing without hints");
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let mut form = parse_multipart(multipart, &state, &vocabulary).await?;
     let mode = parse_mode(form.mode.as_deref())?;
     if let Some(model) = form.model.as_mut() {
         if !validate_ollama_model(model) {
@@ -75,6 +85,9 @@ pub async fn dictate(
         .language
         .unwrap_or_else(|| state.config.transcription.default_language.clone());
     validate_language(&language).map_err(|_| ApiError::InvalidLanguage)?;
+    if !state.transcription.supports_language(&language) {
+        return Err(ApiError::InvalidLanguage);
+    }
 
     let _permit = state
         .processing_permits
@@ -84,18 +97,23 @@ pub async fn dictate(
 
     let total_start = Instant::now();
     let transcription_start = Instant::now();
-    let prepared = state.audio.prepare(upload).await?;
-    let vocabulary = match &state.vocabulary {
-        Some(repo) => repo.snapshot().await.unwrap_or_else(|_| {
-            tracing::warn!("Vocabulary read failed, continuing without hints");
-            Vec::new()
-        }),
-        None => Vec::new(),
+    let live = async {
+        match form.live.take() {
+            Some(live) => Ok(live.finish().await.ok()),
+            None => Ok(None),
+        }
     };
-    let transcript = state
-        .transcription
-        .transcribe(&prepared, &language, &vocabulary)
-        .await?;
+    // A recording that fails validation also stops its live transcription.
+    let (prepared, live_text) = tokio::try_join!(state.audio.prepare(upload), live)?;
+    let transcript = match live_text {
+        Some(raw_text) => TranscriptionResult { raw_text },
+        None => {
+            state
+                .transcription
+                .transcribe(&prepared, &language, &vocabulary)
+                .await?
+        }
+    };
     if transcript.raw_text.trim().is_empty() {
         return Err(TranscriptionError::Failed.into());
     }
@@ -198,7 +216,8 @@ fn parse_mode(value: Option<&str>) -> Result<DictationMode, ApiError> {
 
 async fn parse_multipart(
     mut multipart: Multipart,
-    max_upload_bytes: u64,
+    state: &AppState,
+    vocabulary: &[String],
 ) -> Result<DictateForm, ApiError> {
     let mut form = DictateForm::default();
     while let Some(mut field) = multipart
@@ -229,15 +248,42 @@ async fn parse_multipart(
                 let mut file = tokio::fs::File::create(&input_path)
                     .await
                     .map_err(|_| ApiError::Internal)?;
+                let mut wav = Some(WavStream::default());
+                let mut live_samples = 0_u64;
+                let max_samples = state.config.server.max_audio_duration_seconds * 16_000;
                 let mut size_bytes = 0_u64;
                 while let Some(chunk) = field.chunk().await.map_err(|_| ApiError::InvalidRequest)? {
                     size_bytes += chunk.len() as u64;
-                    if size_bytes > max_upload_bytes {
+                    if size_bytes > state.config.server.max_upload_bytes {
                         return Err(AudioError::UploadTooLarge.into());
                     }
                     file.write_all(&chunk)
                         .await
                         .map_err(|_| ApiError::Internal)?;
+                    match wav.as_mut().map(|wav| wav.read(&chunk)) {
+                        Some(Ok(samples)) if !samples.is_empty() => {
+                            live_samples += samples.len() as u64;
+                            // Too long to be accepted, so there is no point in going on.
+                            if live_samples > max_samples {
+                                form.live = None;
+                                wav = None;
+                                continue;
+                            }
+                            if form.live.is_none() {
+                                form.live = state.transcription.start_live(vocabulary);
+                            }
+                            match &form.live {
+                                Some(live) => live.push(samples),
+                                None => wav = None,
+                            }
+                        }
+                        Some(Err(_)) => wav = None,
+                        _ => {}
+                    }
+                }
+                // The rest can be transcribed while this request waits for its turn.
+                if let Some(live) = form.live.as_mut() {
+                    live.end_audio();
                 }
                 file.flush().await.map_err(|_| ApiError::Internal)?;
                 if size_bytes == 0 {

@@ -1,4 +1,5 @@
 pub mod ffmpeg;
+pub mod wav_stream;
 
 use std::path::PathBuf;
 
@@ -8,6 +9,7 @@ use tempfile::TempDir;
 use crate::errors::AudioError;
 
 pub use ffmpeg::FfmpegAudioProcessor;
+pub use wav_stream::WavStream;
 
 pub struct UploadedAudio {
     pub temp_dir: TempDir,
