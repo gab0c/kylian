@@ -13,8 +13,14 @@ final class DictationFixTests: XCTestCase {
         func suggestions(for word: String) -> [String] { [] }
     }
 
-    private func fix(_ dictated: String, before: String = "", now: String) -> DictationFix? {
+    private func fixes(_ dictated: String, before: String = "", now: String) -> [DictationFix] {
         DictationFixFinder(speller: Words()).find(dictated: dictated, before: before, now: now)
+    }
+
+    private func fix(_ dictated: String, before: String = "", now: String) -> DictationFix? {
+        let found = fixes(dictated, before: before, now: now)
+        XCTAssertLessThan(found.count, 2)
+        return found.first
     }
 
     func testLearnsAMisheardName() {
@@ -90,6 +96,94 @@ final class DictationFixTests: XCTestCase {
 
     func testAnUnfinishedWordIsNotLikeEnough() {
         XCTAssertNil(fix("Send it to Killian", now: "Send it to Kyl"))
+    }
+
+    func testFindsEveryFixInTheOrderOfTheText() {
+        XCTAssertEqual(
+            fixes(
+                "Killian will be there and then ask joaozino about whisperflow",
+                now: "Kylian will be there and then ask Joãozinho about Wispr Flow"
+            ),
+            [
+                DictationFix(heard: "killian", meant: "Kylian", replaces: true),
+                DictationFix(heard: "joaozino", meant: "Joãozinho", replaces: true),
+                DictationFix(heard: "whisperflow", meant: "Wispr Flow", replaces: true),
+            ]
+        )
+    }
+
+    func testFindsAFixNextToAChangeOfMind() {
+        XCTAssertEqual(
+            fixes("Send Killian the link now", now: "Send Kylian the plan now"),
+            [DictationFix(heard: "killian", meant: "Kylian", replaces: true)]
+        )
+    }
+
+    func testKeepsNeighborsApartUnlessTheyBelongTogether() {
+        XCTAssertEqual(
+            fixes("ask Killian joaozino about it", now: "ask Kylian Joãozinho about it"),
+            [
+                DictationFix(heard: "killian", meant: "Kylian", replaces: true),
+                DictationFix(heard: "joaozino", meant: "Joãozinho", replaces: true),
+            ]
+        )
+        XCTAssertEqual(
+            fixes("ask Killian tailskale server", now: "ask Kylian Tailscale server"),
+            [
+                DictationFix(heard: "killian", meant: "Kylian", replaces: true),
+                DictationFix(heard: "tailskale", meant: "Tailscale", replaces: true),
+            ]
+        )
+        // "Whisper" has to keep working by itself.
+        XCTAssertEqual(
+            fixes("whisper flow is fast", now: "Wispr Flow is fast"),
+            [DictationFix(heard: "whisper flow", meant: "Wispr Flow", replaces: true)]
+        )
+    }
+
+    func testTheSameWordTwiceIsOneFix() {
+        XCTAssertEqual(
+            fixes("Killian will call Killian now", now: "Kylian will call Kylian now"),
+            [DictationFix(heard: "killian", meant: "Kylian", replaces: true)]
+        )
+    }
+
+    // MARK: - Asking
+
+    private let kylian = DictationFix(heard: "killian", meant: "Kylian", replaces: true)
+    private let joao = DictationFix(heard: "joaozino", meant: "Joãozinho", replaces: true)
+
+    func testAsksAboutOneAfterTheOther() {
+        var queue = DictationFixQueue()
+        XCTAssertTrue(queue.add([joao]))
+        // A second fix, earlier in the text, waits for its turn.
+        XCTAssertTrue(queue.add([kylian, joao]))
+        XCTAssertEqual(queue.current, joao)
+        XCTAssertEqual(queue.next(), joao)
+        XCTAssertEqual(queue.current, kylian)
+        // Both are still in the text, but one has been answered.
+        XCTAssertFalse(queue.add([kylian, joao]))
+        XCTAssertEqual(queue.next(), kylian)
+        XCTAssertFalse(queue.add([kylian, joao]))
+        XCTAssertNil(queue.current)
+        XCTAssertNil(queue.next())
+    }
+
+    func testAsksAboutTheLastSpellingOfAWord() {
+        var queue = DictationFixQueue()
+        _ = queue.add([DictationFix(heard: "killian", meant: "Kylan", replaces: true), joao])
+        _ = queue.add([kylian, joao])
+        XCTAssertEqual(queue.waiting, [kylian, joao])
+    }
+
+    func testStopsAskingWhenIgnoredUntilTheNextDictation() {
+        var queue = DictationFixQueue()
+        _ = queue.add([kylian, joao])
+        queue.ignoreAll()
+        XCTAssertNil(queue.current)
+        XCTAssertFalse(queue.add([kylian, joao]))
+        queue.startOver()
+        XCTAssertTrue(queue.add([kylian]))
     }
 
     func testStaysQuickForLongText() {

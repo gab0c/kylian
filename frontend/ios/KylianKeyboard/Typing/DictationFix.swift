@@ -14,6 +14,47 @@ struct DictationFix: Equatable {
     var key: String { "\(heard) → \(meant)" }
 }
 
+/// The fixes that Kylian still has to ask about. It asks about one at a time.
+struct DictationFixQueue: Equatable {
+    private(set) var waiting: [DictationFix] = []
+    /// Fixes to this dictation that were already answered or ignored, so they don't come back.
+    private var done: Set<String> = []
+
+    var current: DictationFix? { waiting.first }
+
+    /// Adds what is new. The one on screen stays there, unless the user changed that same word
+    /// again. iOS leaves out text that is far from the cursor, so a fix missing here still counts.
+    /// - Returns: whether anything changed.
+    mutating func add(_ fixes: [DictationFix]) -> Bool {
+        let before = waiting
+        for fix in fixes where !done.contains(fix.key) {
+            if let index = waiting.firstIndex(where: { $0.heard == fix.heard }) {
+                waiting[index] = fix
+            } else {
+                waiting.append(fix)
+            }
+        }
+        return waiting != before
+    }
+
+    /// Takes away the current one, once the user has answered.
+    mutating func next() -> DictationFix? {
+        guard let fix = waiting.first else { return nil }
+        done.insert(fix.key)
+        waiting.removeFirst()
+        return fix
+    }
+
+    /// Whoever ignores one is busy with something else, so stop asking about the rest too.
+    mutating func ignoreAll() {
+        done.formUnion(waiting.map(\.key))
+        waiting = []
+    }
+
+    /// A new dictation may get the same words wrong again.
+    mutating func startOver() { done = [] }
+}
+
 /// Compares dictated text with what became of it. It only looks for words that were misheard:
 /// most edits are a change of mind, and learning from those would ruin later dictations.
 @MainActor
@@ -21,18 +62,26 @@ struct DictationFixFinder {
     let speller: any Speller
 
     private static let maxWords = 3
+    /// Below this, the user meant something else.
+    private static let leastLikeness = 0.5
     /// Comparing takes longer with every word, and fixes are made near the cursor.
     private static let maxCompared = 250
 
     /// - Parameters:
     ///   - before: the text that was already in front of the dictation.
     ///   - now: the text around the cursor. iOS may leave out the parts that are far away.
-    func find(dictated: String, before: String, now: String) -> DictationFix? {
+    /// - Returns: every fix, in the order of the text.
+    func find(dictated: String, before: String, now: String) -> [DictationFix] {
         let lead = Self.words(before).suffix(3)
         let old = Array((lead + Self.words(dictated)).suffix(Self.maxCompared))
         let new = Array(Self.words(now).suffix(Self.maxCompared * 2))
-        // The latest one is most likely the one the user just made.
-        return Self.changes(from: old, to: new).reversed().lazy.compactMap { fix(heard: $0, options: $1) }.first
+        var fixes: [DictationFix] = []
+        for fix in Self.changes(from: old, to: new).flatMap({ self.fixes(heard: $0, options: $1) }) {
+            // The dictionary has room for one meaning of what was heard, so the last one counts.
+            fixes.removeAll { $0.heard == fix.heard }
+            fixes.append(fix)
+        }
+        return fixes
     }
 
     // MARK: - What changed
@@ -90,12 +139,35 @@ struct DictationFixFinder {
 
     // MARK: - Whether it is worth learning
 
-    private func fix(heard: [String], options: [[String]]) -> DictationFix? {
-        options
+    private func fixes(heard: [String], options: [[String]]) -> [DictationFix] {
+        let best = options
             .map { ($0, Self.likeness(heard.joined(), $0.joined())) }
-            .filter { $0.1 >= 0.5 }
+            .filter { $0.1 >= Self.leastLikeness }
             .max { $0.1 < $1.1 }
-            .flatMap { fix(heard: heard, meant: $0.0) }
+        guard let meant = best?.0 else { return [] }
+        return separate(heard: heard, meant: meant) ?? fix(heard: heard, meant: meant).map { [$0] } ?? []
+    }
+
+    /// Neighboring words that were each misheard are worth more apart, because they also turn up
+    /// without each other. Nil when any part means nothing by itself, as in "whisper flow".
+    private func separate(heard: [String], meant: [String]) -> [DictationFix]? {
+        for i in heard.indices.dropFirst() {
+            for j in meant.indices.dropFirst() {
+                let first = (heard: Array(heard[..<i]), meant: Array(meant[..<j]))
+                let rest = (heard: Array(heard[i...]), meant: Array(meant[j...]))
+                guard let fix = standalone(first.heard, first.meant),
+                      let others = separate(heard: rest.heard, meant: rest.meant)
+                        ?? standalone(rest.heard, rest.meant).map({ [$0] }) else { continue }
+                return [fix] + others
+            }
+        }
+        return nil
+    }
+
+    private func standalone(_ heard: [String], _ meant: [String]) -> DictationFix? {
+        guard Self.likeness(heard.joined(), meant.joined()) >= Self.leastLikeness,
+              let fix = fix(heard: heard, meant: meant), fix.replaces else { return nil }
+        return fix
     }
 
     private func fix(heard: [String], meant: [String]) -> DictationFix? {

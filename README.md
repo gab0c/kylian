@@ -123,7 +123,7 @@ If you mix languages in a sentence, use Parakeet Ultra or a `standard` node. App
 
 ### Teach it your words
 
-When you correct a word that Kylian got wrong, such as a name, the keyboard asks **Learn "Kylian"?** Tap the check mark to add it to your dictionary. From then on Kylian writes it your way, and Parakeet Ultra also listens for it. Kylian only asks when the new word sounds like the old one and isn't in the iPhone's spelling dictionary, so rewording a sentence doesn't teach it anything. Everything it learns stays on the phone, and you can edit it in the dictionary.
+When you correct a word that Kylian got wrong, such as a name, the keyboard asks **Learn "Kylian"?** Tap the check mark to add it to your dictionary. If you corrected several words, it asks about them one after another, and stops if you ignore it for 15 seconds. From then on Kylian writes it your way, and Parakeet Ultra also listens for it. Kylian only asks when the new word sounds like the old one and isn't in the iPhone's spelling dictionary, so rewording a sentence doesn't teach it anything. Everything it learns stays on the phone, and you can edit it in the dictionary.
 
 ### Use the iPhone keyboard
 
