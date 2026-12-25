@@ -14,7 +14,9 @@ struct FlowHomeView: View {
 
     @State private var micGranted = false
     @State private var keyboardInstalled = false
+    @State private var editedNode: TranscriptionNode?
     private var monitor = NodeMonitor.shared
+    private var download = SpeechModelDownload.shared
 
     @State private var playgroundText = ""
     @State private var testEngine: TestEngine = .webView
@@ -68,10 +70,14 @@ struct FlowHomeView: View {
                 .frame(width: 1, height: 1)
                 .allowsHitTesting(false)
             )
+            .sheet(item: $editedNode) { NodeSheet(node: $0) }
             .task {
                 configureRecorders()
                 refreshLocalChecks()
                 await monitor.refresh()
+                if let phone = store.usableNodes.first(where: { $0.kind == .thisDevice }) {
+                    await OnDeviceSpeech.keepModel(language: phone.language)
+                }
                 if router.shouldPromptMicPermission {
                     router.shouldPromptMicPermission = false
                     await requestMicrophone()
@@ -100,7 +106,10 @@ struct FlowHomeView: View {
     private var nodesSection: some View {
         if !store.usableNodes.isEmpty {
             Section("Where to Transcribe") {
-                ForEach(store.usableNodes) { NodeRow(node: $0) }
+                ForEach(store.usableNodes) { node in
+                    Button { editedNode = node } label: { NodeRow(node: node) }
+                        .foregroundStyle(.primary)
+                }
             }
         }
     }
@@ -133,17 +142,30 @@ struct FlowHomeView: View {
                 title: "Transcription",
                 subtitle: nodeSetupSubtitle,
                 done: monitor.active != nil,
-                buttonTitle: "Settings"
+                buttonTitle: phoneNeedingModel == nil ? "Settings" : "Download"
             ) {
-                router.selectedTab = .settings
+                if let phoneNeedingModel {
+                    Task { await download.start(language: phoneNeedingModel.language) }
+                } else {
+                    router.selectedTab = .settings
+                }
             }
         }
     }
 
+    private var phoneNeedingModel: TranscriptionNode? {
+        store.usableNodes.first {
+            guard $0.kind == .thisDevice, case .needsDownload = monitor.statuses[$0.id] else { return false }
+            return true
+        }
+    }
+
     private var nodeSetupSubtitle: String {
+        if download.isRunning { return "Downloading the speech model…" }
+        if let message = download.errorMessage { return message }
         if let active = monitor.active { return "Using \(active.displayName)" }
         if store.usableNodes.isEmpty { return "Turn on this iPhone or add a computer that runs Kylian" }
-        if store.usableNodes.allSatisfy({ $0.kind == .thisDevice }) { return "Download the speech model for this iPhone" }
+        if phoneNeedingModel != nil { return "Download the speech model to use this iPhone" }
         return "Make sure Tailscale is on and a node is running"
     }
 

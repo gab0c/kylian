@@ -31,7 +31,7 @@ public enum OnDeviceSpeech {
             return .unreachable("This iPhone can't transcribe on its own")
         }
         guard let locale = await locale(for: language) else {
-            return .unreachable("Choose a language")
+            return .unreachable("No speech model for your iPhone's language")
         }
         if await isInstalled(locale) {
             return .ready(HealthResponse(
@@ -61,6 +61,14 @@ public enum OnDeviceSpeech {
         guard let request = try await AssetInventory.assetInstallationRequest(supporting: modules) else { return }
         onProgress(request.progress)
         try await request.downloadAndInstall()
+    }
+
+    /// Tells iOS that Kylian still needs a model that is already there, because it may remove
+    /// ones nobody asked for. Call this from the app only.
+    public static func keepModel(language: String?) async {
+        guard #available(iOS 26, *), let locale = await locale(for: language), await isInstalled(locale),
+              await !AssetInventory.reservedLocales.contains(where: { isSame($0, locale) }) else { return }
+        try? await download(language: language) { _ in }
     }
 
     /// Loads the model ahead of a dictation, so a short one isn't spent waiting for it.
@@ -105,13 +113,10 @@ public enum OnDeviceSpeech {
 
     @available(iOS 26, *)
     private static func locale(for language: String?) async -> Locale? {
-        if let language {
-            return await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: language))
-        }
-        for preferred in Locale.preferredLanguages.map(Locale.init(identifier:)) + [Locale(identifier: "en_US")] {
-            if let match = await SpeechTranscriber.supportedLocale(equivalentTo: preferred) { return match }
-        }
-        return nil
+        // Only the phone's first language. Settling for another one would write nonsense,
+        // when a computer in the list could have understood it.
+        guard let wanted = language ?? Locale.preferredLanguages.first else { return nil }
+        return await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: wanted))
     }
 }
 

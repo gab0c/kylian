@@ -77,7 +77,7 @@ The core product must not depend on a cloud service.
 
 Default local components are:
 
-- whisper.cpp for speech recognition.
+- whisper.cpp for speech recognition, or Apple's built-in model on the iPhone.
 - Ollama for optional AI cleanup and transformation.
 - SQLite for local history.
 
@@ -117,6 +117,7 @@ The backend must remain platform-neutral. Do not add macOS shortcut, Accessibili
 - A node is any computer running the backend. It must work on Linux, macOS, and Windows, so nothing it needs may be Apple-only.
 - The iOS app chooses between nodes, and owns its dictation history and personal dictionary, so nodes stay interchangeable. The macOS, Linux, and Android clients each use one backend, which keeps their history and vocabulary.
 - The order of the node list is its priority. The iOS app keeps all of a dictation's audio in memory until it has a transcript, so any node can take over.
+- "This iPhone" in that list is not a node. It is an iOS feature that uses Apple's speech model, so it may be Apple-only. It must give the same text as a node: `backend/src/cleanup.rs` and `TranscriptCleanup.swift` share the fixture `backend/tests/fixtures/cleanup.json`.
 - Reach nodes through Tailscale Serve, with the backend still bound to loopback. There are no accounts.
 - iOS records inside the keyboard with a hidden web view. Never replace that with a switch to the app, except as a fallback.
 

@@ -27,6 +27,7 @@ Implemented for Standard Dictation:
 - Native macOS shortcuts for Standard Dictation and AI Compose, selectable microphone input, recording, overlay, insertion, clipboard fallback, menu bar, preferences, profiles, and responsive history UI.
 - AI Compose with typed success/failure outcomes, raw-request recovery, local regeneration, built-in Standard profile selection, and linked history versions.
 - Live transcription of a recording in progress, with previews in the Linux client.
+- Transcription on the iPhone itself, inside the keyboard, with no node or connection.
 - Structured fatal errors and typed cleanup/delivery outcomes.
 - A repository-root development launcher for the backend and macOS app.
 
@@ -42,6 +43,8 @@ Explicitly deferred:
 - Audio persistence.
 
 ## Run a transcription node
+
+Your iPhone can [transcribe on its own](#transcribe-on-the-iphone), so a node is optional. It helps on iOS 25 and earlier, for languages Apple has no model for, and when you mix languages.
 
 A node is any computer that transcribes for your phone. It runs on the CPU, needs no GPU, and stores no audio or text.
 
@@ -77,7 +80,7 @@ Then publish it to your tailnet, and only your tailnet:
 tailscale serve --bg 8787
 ```
 
-Anyone your tailnet lets reach that machine can use the node. Add the `https://` address it prints under Settings → Transcription Nodes in the iOS app. The LocalWhisper app works with it too.
+Anyone your tailnet lets reach that machine can use the node. Add the `https://` address it prints under Settings → Where to Transcribe in the iOS app. The LocalWhisper app works with it too.
 
 You can add several nodes. The app uses the first one in your list that answers, such as a MacBook when it is open and a home server otherwise. If a node stops mid-dictation, the next one takes over with all the audio, so nothing needs repeating.
 
@@ -89,11 +92,22 @@ You need Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and an iPhone
 
 ```bash
 cp frontend/ios/Config/Local.xcconfig.example frontend/ios/Config/Local.xcconfig
-# Set your Apple team ID, a bundle ID prefix, and your first node's address in that file.
+# Set your Apple team ID and a bundle ID prefix in that file. A node's address is optional.
 frontend/ios/deploy_iphone.sh
 ```
 
 Open Kylian once and allow the microphone. Then add the keyboard in Settings → General → Keyboard → Keyboards and turn on Allow Full Access.
+
+### Transcribe on the iPhone
+
+On iOS 26 and later, Kylian can use the speech model built into iOS. It appears as **This iPhone** in Settings → Where to Transcribe, first in the list. Your voice stays on the phone, and it works in airplane mode. If Kylian shows **Download**, tap it once to get the model from Apple.
+
+- Drag **This iPhone** below your computers to use it only when none of them answers, or turn it off.
+- It listens for one language at a time: the iPhone's own, unless you choose another. Nodes detect the language themselves.
+- Your dictionary, styles, and spacing work the same as on a node.
+- It needs an iPhone 12 or later.
+
+On an iPhone 17, text arrived about 0.1 seconds after 2 to 20 seconds of speech, and the keyboard used at most 32 MB of memory.
 
 ## Prerequisites
 

@@ -104,6 +104,18 @@ struct NodeRow: View {
     }
 }
 
+/// The settings of whatever kind of node was tapped.
+struct NodeSheet: View {
+    let node: TranscriptionNode
+
+    var body: some View {
+        switch node.kind {
+        case .computer: NodeEditor(node: node)
+        case .thisDevice: ThisDeviceEditor(node: node)
+        }
+    }
+}
+
 struct NodeEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var node: TranscriptionNode

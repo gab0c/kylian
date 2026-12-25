@@ -80,12 +80,7 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .task { await NodeMonitor.shared.refresh() }
-            .sheet(item: $editedNode) { node in
-                switch node.kind {
-                case .computer: NodeEditor(node: node)
-                case .thisDevice: ThisDeviceEditor(node: node)
-                }
-            }
+            .sheet(item: $editedNode) { NodeSheet(node: $0) }
             .sheet(isPresented: $isAddingNode) { NodeEditor(node: nil) }
         }
     }
