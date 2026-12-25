@@ -246,7 +246,7 @@ final class KeyboardViewModel {
                 guard self.activeRecordingToken == currentToken else { return }
                 HapticFeedback.error()
                 switch err {
-                case .serverUnreachable, .noNodeAnswered, .modelNotDownloaded: self.serverStatus = .unreachable
+                case .serverUnreachable, .noNodeAnswered, .phoneNotReady: self.serverStatus = .unreachable
                 default: break
                 }
                 self.phase = .error(

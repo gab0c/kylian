@@ -14,6 +14,7 @@ private actor Fleet: NodeTransport {
     var delays: [String: Duration] = [:]
     var refusesStreams = false
     var hangsOnFinish: Set<String> = []
+    var failsOnFinish: Set<String> = []
     var checks: [String] = []
     var streams: [String] = []
     var uploads: [String] = []
@@ -23,10 +24,10 @@ private actor Fleet: NodeTransport {
     func set(_ change: @Sendable (isolated Fleet) -> Void) { change(self) }
 
     func status(of node: TranscriptionNode) async -> NodeStatus {
-        checks.append(node.name)
+        checks.append(node.displayName)
         if node.kind == .thisDevice, phoneNeedsDownload { return .needsDownload }
-        if let delay = delays[node.name] { try? await Task.sleep(for: delay) }
-        guard !down.contains(node.name) else { return .unreachable("off") }
+        if let delay = delays[node.displayName] { try? await Task.sleep(for: delay) }
+        guard !down.contains(node.displayName) else { return .unreachable("off") }
         return .ready(HealthResponse(
             status: "ok", ready: true, model: "test", sampleRate: 16_000,
             device: "test", authRequired: false, uptimeSeconds: 1
@@ -34,10 +35,10 @@ private actor Fleet: NodeTransport {
     }
 
     func openStream(to node: TranscriptionNode, options: DictationOptions) async throws -> any NodeStream {
-        if refusesStreams || down.contains(node.name) { throw ParakeetError.serverUnreachable("off") }
-        streams.append(node.name)
-        received[node.name] = Data()
-        return FakeStream(fleet: self, name: node.name)
+        if refusesStreams || down.contains(node.displayName) { throw ParakeetError.serverUnreachable("off") }
+        streams.append(node.displayName)
+        received[node.displayName] = Data()
+        return FakeStream(fleet: self, name: node.displayName)
     }
 
     func receive(_ data: Data, on name: String) throws {
@@ -56,9 +57,9 @@ private actor Fleet: NodeTransport {
     }
 
     func transcribe(pcm: Data, on node: TranscriptionNode, options: DictationOptions) async throws -> TranscriptionResponse {
-        uploads.append(node.name)
-        received[node.name] = pcm
-        return try result(on: node.name)
+        uploads.append(node.displayName)
+        received[node.displayName] = pcm
+        return try result(on: node.displayName)
     }
 }
 
@@ -86,6 +87,7 @@ private final class FakeStream: NodeStream, @unchecked Sendable {
             if isCancelled { throw ParakeetError.cancelled }
             try await Task.sleep(for: .milliseconds(5))
         }
+        if await fleet.failsOnFinish.contains(name) { throw ParakeetError.onDeviceFailed("took too long") }
         return try await fleet.result(on: name)
     }
 }
@@ -282,6 +284,28 @@ final class NodeFailoverTests: XCTestCase {
         XCTAssertEqual(response.nodeName, "This iPhone")
     }
 
+    func testAComputerGetsTheAudioWhenThePhoneFailsButStillSaysItIsReady() async throws {
+        await fleet.set { $0.failsOnFinish = ["This iPhone"] }
+        let session = session([phone, mac])
+        await session.open()
+        await speak(into: session)
+        let response = try await session.finish()
+        let uploads = await fleet.uploads
+        let received = await fleet.received["Mac"]
+        XCTAssertEqual(response.nodeName, "Mac")
+        XCTAssertEqual(uploads, ["Mac"])
+        XCTAssertEqual(received, speech)
+    }
+
+    func testThePhoneTriesAgainWhenItIsTheOnlyNode() async throws {
+        await fleet.set { $0.failsOnFinish = ["This iPhone"] }
+        let session = session([phone])
+        await session.open()
+        await speak(into: session)
+        let response = try await session.finish()
+        XCTAssertEqual(response.nodeName, "This iPhone")
+    }
+
     func testAsksForTheModelWhenThePhoneIsTheOnlyNode() async {
         await fleet.set { $0.phoneNeedsDownload = true }
         let session = session([phone])
@@ -291,7 +315,7 @@ final class NodeFailoverTests: XCTestCase {
             _ = try await session.finish()
             XCTFail("Expected an error")
         } catch {
-            XCTAssertEqual(error.localizedDescription, "Open Kylian to download the speech model")
+            XCTAssertEqual(error.localizedDescription, "This iPhone isn't ready. Open Kylian to set it up.")
         }
     }
 

@@ -155,17 +155,27 @@ struct FlowHomeView: View {
 
     private var phoneNeedingModel: TranscriptionNode? {
         store.usableNodes.first {
-            guard $0.kind == .thisDevice, case .needsDownload = monitor.statuses[$0.id] else { return false }
-            return true
+            guard $0.kind == .thisDevice else { return false }
+            switch monitor.statuses[$0.id] {
+            case .needsDownload, .loading: return true
+            default: return false
+            }
         }
     }
 
     private var nodeSetupSubtitle: String {
         if download.isRunning { return "Downloading the speech model…" }
-        if let message = download.errorMessage { return message }
         if let active = monitor.active { return "Using \(active.displayName)" }
-        if store.usableNodes.isEmpty { return "Turn on this iPhone or add a computer that runs Kylian" }
+        if let message = download.errorMessage { return message }
+        if store.usableNodes.isEmpty {
+            return OnDeviceSpeech.isSupported
+                ? "Turn on this iPhone or add a computer that runs Kylian"
+                : "Add a computer that runs Kylian"
+        }
         if phoneNeedingModel != nil { return "Download the speech model to use this iPhone" }
+        if store.usableNodes.allSatisfy({ $0.kind == .thisDevice }) {
+            return "Choose another language for this iPhone, or add a computer"
+        }
         return "Make sure Tailscale is on and a node is running"
     }
 

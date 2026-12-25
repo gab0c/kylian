@@ -62,7 +62,7 @@ struct ThisDeviceEditor: View {
                     }
                     modelRow
                 } footer: {
-                    if let message = download.errorMessage {
+                    if let message = download.errorMessage, status?.isReady != true {
                         Text(message).foregroundStyle(.red)
                     } else {
                         Text("It listens for one language at a time. Computers in your list detect the language themselves.")
@@ -103,8 +103,8 @@ struct ThisDeviceEditor: View {
             } else {
                 switch status {
                 case .ready: Text("Ready")
-                case .loading: Text("Downloading…")
-                case .needsDownload:
+                // iOS also says it is downloading while it waits for a connection.
+                case .loading, .needsDownload:
                     Button("Download") {
                         Task { await download.start(language: node.language) }
                     }

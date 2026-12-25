@@ -184,9 +184,12 @@ public final class SharedStore {
     private let defaults: UserDefaults
     public let isAppGroupActive: Bool
 
+    // The app and keyboard share these. Saving only real changes keeps one of them from
+    // undoing an edit in the other just by reloading.
+
     /// Every node the user added, most preferred first.
     public var nodes: [TranscriptionNode] {
-        didSet { saveCodable(nodes, forKey: Keys.nodes) }
+        didSet { if nodes != oldValue { saveCodable(nodes, forKey: Keys.nodes) } }
     }
 
     /// The nodes a dictation may use, most preferred first.
@@ -219,11 +222,11 @@ public final class SharedStore {
     }
 
     public var dictionary: [DictionaryEntry] {
-        didSet { saveCodable(dictionary, forKey: Keys.dictionary) }
+        didSet { if dictionary != oldValue { saveCodable(dictionary, forKey: Keys.dictionary) } }
     }
 
     public var history: [DictationRecord] {
-        didSet { saveCodable(history, forKey: Keys.history) }
+        didSet { if history != oldValue { saveCodable(history, forKey: Keys.history) } }
     }
 
     public var lastDiagnostic: String {

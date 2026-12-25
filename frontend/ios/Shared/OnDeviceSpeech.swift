@@ -84,7 +84,7 @@ public enum OnDeviceSpeech {
         guard #available(iOS 26, *), let locale = await locale(for: language) else {
             throw ParakeetError.onDeviceFailed("unsupported language")
         }
-        guard await isInstalled(locale) else { throw ParakeetError.modelNotDownloaded }
+        guard await isInstalled(locale) else { throw ParakeetError.phoneNotReady }
         return try await OnDeviceStream(transcriber: transcriber(for: locale), locale: locale, options: options)
     }
 
@@ -115,8 +115,13 @@ public enum OnDeviceSpeech {
     private static func locale(for language: String?) async -> Locale? {
         // Only the phone's first language. Settling for another one would write nonsense,
         // when a computer in the list could have understood it.
-        guard let wanted = language ?? Locale.preferredLanguages.first else { return nil }
-        return await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: wanted))
+        guard let wanted = (language ?? Locale.preferredLanguages.first).map(Locale.init(identifier:)),
+              let match = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else { return nil }
+        if match.region == wanted.region { return match }
+        // Without a model for the region, iOS picks a different one every time. Take the one
+        // the language is best known for, such as the United States for English.
+        let usual = Locale.Language(languageCode: wanted.language.languageCode, script: wanted.language.script)
+        return await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: usual.maximalIdentifier)) ?? match
     }
 }
 
@@ -151,12 +156,12 @@ private final class OnDeviceStream: NodeStream {
         try await analyzer.start(inputSequence: audio)
         Task { [state, outcomeInput] in
             do {
-                // A later result replaces the ones it overlaps, because a provisional one
-                // is not always sent again as final.
-                var parts: [(range: CMTimeRange, text: String)] = []
+                // A later result replaces the provisional ones it overlaps, because those are
+                // not always sent again as final. Final ones stay whatever happens.
+                var parts: [(range: CMTimeRange, isFinal: Bool, text: String)] = []
                 for try await result in transcriber.results {
-                    parts.removeAll { $0.range.intersection(result.range).duration > .zero }
-                    parts.append((result.range, String(result.text.characters)))
+                    parts.removeAll { !$0.isFinal && $0.range.intersection(result.range).duration > .zero }
+                    parts.append((result.range, result.isFinal, String(result.text.characters)))
                 }
                 parts.sort { $0.range.start < $1.range.start }
                 outcomeInput.yield(parts.map(\.text).joined())
@@ -168,7 +173,16 @@ private final class OnDeviceStream: NodeStream {
         }
     }
 
+    /// The analyzer drops the start of a buffer longer than about two minutes, without an error.
+    private static let maxBufferBytes = 64 * 1024
+
     func send(_ pcm: Data) async throws {
+        for start in stride(from: 0, to: pcm.count, by: Self.maxBufferBytes) {
+            try sendBuffer(pcm.subdata(in: start..<min(start + Self.maxBufferBytes, pcm.count)))
+        }
+    }
+
+    private func sendBuffer(_ pcm: Data) throws {
         if let failure = state.withLock({ $0.failure }) { throw failure }
         let count = pcm.count / 2
         guard count > 0 else { return }

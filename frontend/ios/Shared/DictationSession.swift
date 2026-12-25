@@ -98,6 +98,7 @@ public actor DictationSession {
                 // The audio is still here, so upload it below.
                 stream.connection.cancel()
                 self.stream = nil
+                return try await upload(tryingLast: stream.node)
             }
         }
         return try await upload()
@@ -184,8 +185,10 @@ public actor DictationSession {
 
     // MARK: - Upload
 
-    private func upload() async throws -> TranscriptionResponse {
-        var candidates = nodes
+    /// - Parameter failed: a node that just failed to finish. It may still say it is ready, so
+    ///   the others go first. It stays in the list, because it may be the only one.
+    private func upload(tryingLast failed: TranscriptionNode? = nil) async throws -> TranscriptionResponse {
+        var candidates = nodes.filter { $0.id != failed?.id } + nodes.filter { $0.id == failed?.id }
         var lastError: Error?
         while !isCancelled {
             var next = await directory.best(of: candidates)
@@ -210,7 +213,7 @@ public actor DictationSession {
         if isCancelled { throw ParakeetError.cancelled }
         if let lastError { throw lastError }
         let computers = nodes.filter { $0.kind == .computer }
-        throw computers.isEmpty ? ParakeetError.modelNotDownloaded : .noNodeAnswered(computers.map(\.displayName))
+        throw computers.isEmpty ? ParakeetError.phoneNotReady : .noNodeAnswered(computers.map(\.displayName))
     }
 
     /// Runs `work`, and cancels it if the node stops answering. A slow node is left alone:

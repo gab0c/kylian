@@ -66,7 +66,7 @@ public enum ParakeetError: LocalizedError, Sendable {
     case invalidURL
     case noNodes
     case noNodeAnswered([String])
-    case modelNotDownloaded
+    case phoneNotReady
     case onDeviceFailed(String)
     case emptyAudio
     case unauthorized
@@ -85,8 +85,8 @@ public enum ParakeetError: LocalizedError, Sendable {
             return names.count == 1
                 ? "Can't reach \(names[0]). Check Tailscale."
                 : "None of your nodes answered. Check Tailscale."
-        case .modelNotDownloaded:
-            return "Open Kylian to download the speech model"
+        case .phoneNotReady:
+            return "This iPhone isn't ready. Open Kylian to set it up."
         case .onDeviceFailed(let detail):
             return "This iPhone couldn't transcribe that (\(detail))"
         case .emptyAudio:

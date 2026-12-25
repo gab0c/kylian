@@ -137,6 +137,7 @@ private struct FallbackDictationSheet: View {
             }
             .onDisappear {
                 recorder.cancelRecording()
+                if let streamSession { Task { await streamSession.cancel() } }
             }
         }
     }

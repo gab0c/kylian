@@ -14,7 +14,7 @@ struct SettingsView: View {
                             NodeRow(node: node)
                         }
                         .foregroundStyle(.primary)
-                        .deleteDisabled(node.kind == .thisDevice)
+                        .deleteDisabled(node.kind == .thisDevice && OnDeviceSpeech.isSupported)
                     }
                     .onMove { store.nodes.move(fromOffsets: $0, toOffset: $1) }
                     .onDelete { store.nodes.remove(atOffsets: $0) }
