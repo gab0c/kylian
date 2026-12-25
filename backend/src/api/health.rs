@@ -16,6 +16,8 @@ pub struct HealthComponents {
     pub model: ComponentState,
     pub ollama: ComponentState,
     pub history: ComponentState,
+    pub vocabulary: ComponentState,
+    pub vocabulary_hinting: ComponentState,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -57,13 +59,29 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         ComponentState::Disabled
     };
 
+    let vocabulary = match &state.vocabulary {
+        Some(repo) if repo.snapshot().await.is_ok() => ComponentState::Ready,
+        _ => ComponentState::Unavailable,
+    };
+    let config = &state.config.transcription;
+    let vocabulary_hinting = if whisper == ComponentState::Ready
+        && (config.engine == "parakeet"
+            || crate::transcription::whisper_cli::supports_prompt(&config.binary_path).await)
+    {
+        ComponentState::Ready
+    } else {
+        ComponentState::Unavailable
+    };
     let components = HealthComponents {
         ffmpeg,
         whisper,
         model,
         ollama,
         history,
+        vocabulary,
+        vocabulary_hinting,
     };
+    // Dictation works without a vocabulary, so it does not count as degraded.
     let status = if [ffmpeg, whisper, model, ollama, history]
         .into_iter()
         .all(|component| component != ComponentState::Unavailable)

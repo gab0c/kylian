@@ -1337,6 +1337,7 @@ fn test_state(
         transcription,
         rewrite,
         history,
+        vocabulary: None,
         processing_permits: Arc::new(Semaphore::new(1)),
     }
 }
@@ -1438,6 +1439,7 @@ impl TranscriptionEngine for MockTranscription {
         &self,
         _audio: &PreparedAudio,
         _language: &str,
+        _vocabulary: &[String],
     ) -> Result<TranscriptionResult, TranscriptionError> {
         if self.fail {
             Err(TranscriptionError::Failed)
@@ -1459,6 +1461,7 @@ impl TranscriptionEngine for PendingTranscription {
         &self,
         audio: &PreparedAudio,
         _language: &str,
+        _vocabulary: &[String],
     ) -> Result<TranscriptionResult, TranscriptionError> {
         if let Some(sender) = self.path_sender.lock().unwrap().take() {
             let _ = sender.send(audio.temp_dir.path().to_path_buf());
@@ -1711,5 +1714,221 @@ fn test_job(text: &str) -> DictationJob {
         revision_group_id: id,
         parent_job_id: None,
         version: 1,
+    }
+}
+
+#[derive(Default)]
+struct CapturedTranscription(Mutex<Vec<Vec<String>>>);
+
+#[async_trait]
+impl TranscriptionEngine for CapturedTranscription {
+    async fn transcribe(
+        &self,
+        _audio: &PreparedAudio,
+        _language: &str,
+        vocabulary: &[String],
+    ) -> Result<TranscriptionResult, TranscriptionError> {
+        self.0.lock().unwrap().push(vocabulary.to_vec());
+        Ok(TranscriptionResult {
+            raw_text: "spoken request".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn vocabulary_changes_reach_only_new_audio_and_never_the_ai_or_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::default();
+    config.history.database_path = dir.path().join("db").display().to_string();
+    let mut state = AppState::production(config).await.unwrap();
+    let transcriber = Arc::new(CapturedTranscription::default());
+    let rewrite = Arc::new(MockRewrite::success(None));
+    state.transcription = transcriber.clone();
+    state.rewrite = rewrite.clone();
+    state.audio = Arc::new(MockAudio);
+    let app = build_router(state.clone());
+    let repo = state.vocabulary().unwrap();
+    let id = repo.add("private term").await.unwrap().item.id;
+    for fields in [vec![], vec![("rewrite", "false")]] {
+        let response = app.clone().oneshot(dictate_request(&fields)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_json(response).await["raw_text"], "spoken request");
+    }
+    assert_eq!(rewrite.rewrite_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(rewrite.compose_calls.load(Ordering::SeqCst), 0);
+    repo.update(id, "other term").await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(dictate_request(&[("mode", "ai_compose")]))
+        .await
+        .unwrap();
+    let result = response_json(response).await;
+    assert_eq!(result["compose_status"], "applied");
+    assert_eq!(
+        rewrite
+            .last_compose_request
+            .lock()
+            .unwrap()
+            .take()
+            .as_deref(),
+        Some("spoken request")
+    );
+    let uri = format!("/v1/history/{}", result["id"].as_str().unwrap());
+    let history = response_json(
+        app.clone()
+            .oneshot(empty_request(Method::GET, &uri))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(history["raw_text"], "spoken request");
+    assert!(!history.to_string().contains("other term"));
+    repo.add("new term").await.unwrap();
+    let regenerated = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            &format!("{uri}/regenerate"),
+            "{}",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(regenerated.status(), StatusCode::OK);
+    assert_eq!(
+        rewrite
+            .last_compose_request
+            .lock()
+            .unwrap()
+            .take()
+            .as_deref(),
+        Some("spoken request")
+    );
+    repo.clear().await.unwrap();
+    let response = app.oneshot(dictate_request(&[])).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        *transcriber.0.lock().unwrap(),
+        vec![
+            vec!["private term"],
+            vec!["private term"],
+            vec!["other term"],
+            vec![]
+        ]
+    );
+}
+
+#[tokio::test]
+async fn storage_open_or_read_failure_does_not_block_history_disabled_dictation() {
+    let dir = tempfile::tempdir().unwrap();
+    for open_failure in [true, false] {
+        let mut config = AppConfig::default();
+        config.history.enabled = false;
+        config.rewrite.enabled = false;
+        let path = if open_failure {
+            dir.path().to_owned()
+        } else {
+            dir.path().join("db")
+        };
+        config.history.database_path = path.display().to_string();
+        let mut state = AppState::production(config).await.unwrap();
+        assert_eq!(state.vocabulary.is_none(), open_failure);
+        if !open_failure {
+            state
+                .vocabulary()
+                .unwrap()
+                .add("private term")
+                .await
+                .unwrap();
+            let pool = sqlx::SqlitePool::connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new().filename(path),
+            )
+            .await
+            .unwrap();
+            sqlx::query("DROP TABLE vocabulary")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let transcriber = Arc::new(CapturedTranscription::default());
+        state.transcription = transcriber.clone();
+        state.audio = Arc::new(MockAudio);
+        let app = build_router(state);
+        for request in [
+            empty_request(Method::GET, "/v1/vocabulary"),
+            json_request(Method::POST, "/v1/vocabulary", r#"{"term":"secret"}"#),
+        ] {
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                response_json(response).await["error"]["code"],
+                "vocabulary_unavailable"
+            );
+        }
+        let health = response_json(
+            app.clone()
+                .oneshot(empty_request(Method::GET, "/health"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(health["components"]["vocabulary"], "unavailable");
+        let response = app.oneshot(dictate_request(&[])).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(*transcriber.0.lock().unwrap(), [Vec::<String>::new()]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unsupported_whisper_continues_and_reports_hint_capability() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("fake-cli");
+    std::fs::write(
+        &binary,
+        r#"#!/bin/sh
+if [ "$1" = "--help" ]; then echo '--carry-initial-prompt'; exit 0; fi
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --prompt) exit 1 ;;
+        --output-file) shift; out="$1" ;;
+    esac
+    shift
+done
+echo 'Killian' > "$out.txt"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for engine in ["whisper_cpp", "parakeet"] {
+        let mut config = AppConfig::default();
+        config.history.database_path = dir.path().join(engine).display().to_string();
+        config.rewrite.enabled = false;
+        config.transcription.binary_path = binary.display().to_string();
+        config.transcription.model_path = binary.display().to_string();
+        config.transcription.engine = engine.into();
+        let mut state = AppState::production(config).await.unwrap();
+        state.audio = Arc::new(MockAudio);
+        state.vocabulary().unwrap().add("Kylian").await.unwrap();
+        let app = build_router(state);
+        let health = response_json(
+            app.clone()
+                .oneshot(empty_request(Method::GET, "/health"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(health["components"]["vocabulary"], "ready");
+        let parakeet = engine == "parakeet";
+        assert_eq!(
+            health["components"]["vocabulary_hinting"],
+            if parakeet { "ready" } else { "unavailable" }
+        );
+        let response = app.oneshot(dictate_request(&[])).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(response).await["raw_text"],
+            if parakeet { "Kylian" } else { "Killian" }
+        );
     }
 }

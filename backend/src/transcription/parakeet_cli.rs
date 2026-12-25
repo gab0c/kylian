@@ -52,6 +52,7 @@ impl TranscriptionEngine for ParakeetCliTranscriptionEngine {
         &self,
         audio: &PreparedAudio,
         language: &str,
+        vocabulary: &[String],
     ) -> Result<TranscriptionResult, TranscriptionError> {
         if !supports_language(language) {
             return Err(TranscriptionError::InvalidLanguage);
@@ -59,6 +60,7 @@ impl TranscriptionEngine for ParakeetCliTranscriptionEngine {
         let output_prefix = audio.temp_dir.path().join("transcript");
         let args = self.command_args(&audio.wav_path, &output_prefix);
         let raw_text = cli::run(&self.config, args, &output_prefix).await?;
+        let raw_text = super::vocabulary::apply_vocabulary(&raw_text, vocabulary);
         Ok(TranscriptionResult { raw_text })
     }
 }
@@ -80,7 +82,7 @@ mod tests {
         };
         let engine = ParakeetCliTranscriptionEngine::new(TranscriptionConfig::default());
         assert!(matches!(
-            engine.transcribe(&audio, "ja").await,
+            engine.transcribe(&audio, "ja", &[]).await,
             Err(TranscriptionError::InvalidLanguage)
         ));
     }
