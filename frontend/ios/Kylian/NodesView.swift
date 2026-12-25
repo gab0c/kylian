@@ -24,7 +24,8 @@ final class NodeMonitor {
 
     /// The node a dictation started now would use.
     var active: TranscriptionNode? {
-        SharedStore.shared.usableNodes.first { statuses[$0.id]?.isReady == true }
+        let nodes = SharedStore.shared.usableNodes
+        return NodeDirectory.best(of: nodes, nodes.map { statuses[$0.id] }).map { nodes[$0.index] }
     }
 }
 
@@ -86,16 +87,22 @@ struct NodeRow: View {
         switch status {
         case .ready(let health):
             let model = health.model.split(separator: "/").last.map(String.init) ?? health.model
-            return "\(model) · \(Int(health.pingMs.rounded())) ms"
+            return "\(model) · \(Int(health.pingMs.rounded())) ms" + gap(in: health)
         case .loading, .needsDownload: return "Loading its model…"
         case .unreachable: return "Not answering"
         case nil: return "Checking…"
         }
     }
 
+    /// Says so when it would write nonsense for a language the user speaks.
+    private func gap(in health: HealthResponse) -> String {
+        let missing = health.missing(of: SharedStore.shared.languages)
+        return missing.isEmpty ? "" : " · doesn't know \(SpokenLanguages.names(missing))"
+    }
+
     private var deviceDetail: String {
         switch status {
-        case .ready(let health): return "\(ThisDeviceEditor.name(of: health.model)) · works offline"
+        case .ready(let health): return "\(health.model) · works offline" + gap(in: health)
         case .loading: return "Downloading its speech model…"
         case .needsDownload: return "Tap to download its speech model"
         case .unreachable(let reason): return reason

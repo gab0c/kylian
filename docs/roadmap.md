@@ -8,6 +8,7 @@ Each stage should leave something worth using on its own. Sizes are relative: S,
 ## Done
 
 - Dictation inside the iOS keyboard, with no app switch.
+- An iOS keyboard for typing too, laid out like Apple's, so there is no need to switch back.
 - Nodes on Linux and macOS, reached over Tailscale.
 - An ordered node list. If one stops mid-dictation, the next takes over.
 - Mac app with dictation, AI Compose and history regeneration.
@@ -31,8 +32,13 @@ Each stage should leave something worth using on its own. Sizes are relative: S,
       iPhone 17 the text arrives about 0.1 s after speech ends, using at most 32 MB of memory.
 - [x] Add "This iPhone" to the node list. It is first by default, because it is the fastest and
       works offline. It needs iOS 26 and an iPhone 12 or later.
-- [ ] Compare it with Parakeet on your own voice. If Parakeet wins, it can probably run in the
-      keyboard too, on phones with the larger 177 MB limit, as an optional 480 to 630 MB download. (L)
+- [x] Add Parakeet Ultra as a second model on the phone: 25 languages, even mixed in one sentence.
+      In the keyboard of an iPhone 17 it peaks at 66 MB of the 185 MB limit. It is a 632 MB
+      download and needs an iPhone with 8 GB of memory.
+- [x] Let the user list the languages they speak, and prefer what knows all of them.
+- [x] Learn from corrected words, after asking.
+- [ ] Compare both models on real voices. So far only synthetic ones were tested. (S)
+- [ ] Measure what each model costs in battery. (S)
 
 ## 3. TestFlight
 
@@ -50,9 +56,10 @@ app, and stages 4 to 6 continue unchanged.
 
 **Goal:** the keyboard can write and edit, not only transcribe.
 
-- [ ] Nodes report what they can do, so AI work goes to one that has a language model. Plain
+- [x] Nodes report what they can do, so AI work goes to one that has a language model. Plain
       dictation keeps using the first node. (M)
-- [ ] AI Compose from the keyboard: "write an email saying I'm running late". (M)
+- [x] AI Compose from the keyboard: "write an email saying I'm running late". On the phone it
+      uses the language model in Apple Intelligence; on a computer, Ollama. (M)
 - [ ] Edit by voice: select text and say "make this shorter". See milestone 03. (M)
 - [ ] Custom writing styles, replacing the ones that currently change nothing. See milestone 04. (M)
 

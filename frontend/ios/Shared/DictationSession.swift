@@ -93,7 +93,7 @@ public actor DictationSession {
                     return try await stream.connection.finish()
                 }
                 stream.connection.cancel()
-                return response.from(stream.node)
+                return response.from(stream.node, options: options)
             } catch {
                 // The audio is still here, so upload it below.
                 stream.connection.cancel()
@@ -204,7 +204,7 @@ public actor DictationSession {
                 let response = try await whileUp(node, cancel: { request.cancel() }) {
                     try await request.value
                 }
-                return response.from(node)
+                return response.from(node, options: options)
             } catch {
                 lastError = error
                 candidates.removeAll { $0.id == node.id }

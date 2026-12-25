@@ -72,7 +72,7 @@ struct HistoryView: View {
                 .textSelection(.enabled)
 
             if expandedRawIds.contains(record.id), record.rawText != record.text {
-                Text("Raw: \(record.rawText)")
+                Text(record.isComposed == true ? "You said: \(record.rawText)" : "Raw: \(record.rawText)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(8)
@@ -89,7 +89,7 @@ struct HistoryView: View {
                 Text("\(Int(round(record.inferenceMs)))ms")
                     .monospacedDigit()
                 Text("·")
-                Text(record.mode.title)
+                Text(record.isComposed == true ? "AI Compose" : record.mode.title)
                 if let nodeName = record.nodeName {
                     Text("·")
                     Text(nodeName).lineLimit(1)

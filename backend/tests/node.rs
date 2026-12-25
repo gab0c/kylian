@@ -8,9 +8,10 @@ use local_dictation_backend::{
     audio::{FfmpegAudioProcessor, PreparedAudio},
     build_router,
     config::AppConfig,
-    errors::TranscriptionError,
+    errors::{RewriteError, TranscriptionError},
     history::DisabledHistoryRepository,
-    rewrite::OllamaRewriteEngine,
+    profiles::Profile,
+    rewrite::RewriteEngine,
     transcription::{TranscriptionEngine, TranscriptionResult},
     AppState,
 };
@@ -47,12 +48,30 @@ impl TranscriptionEngine for FakeEngine {
     }
 }
 
+/// Repeats the request, or is out of reach when asked to be.
+struct FakeWriter;
+
+#[async_trait]
+impl RewriteEngine for FakeWriter {
+    async fn rewrite(&self, _raw_text: &str, _profile: Profile) -> Result<String, RewriteError> {
+        unreachable!("these endpoints only compose")
+    }
+
+    async fn compose(&self, request: &str) -> Result<String, RewriteError> {
+        if request == "offline" {
+            return Err(RewriteError::OllamaUnavailable);
+        }
+        Ok(format!("Written: {request}"))
+    }
+}
+
 async fn serve() -> String {
-    serve_with(AppConfig::default()).await
+    let mut config = AppConfig::default();
+    config.rewrite.enabled = false;
+    serve_with(config).await
 }
 
 async fn serve_with(mut config: AppConfig) -> String {
-    config.rewrite.enabled = false;
     config.history.enabled = false;
     config.server.max_audio_duration_seconds = 2;
     let state = AppState {
@@ -61,7 +80,7 @@ async fn serve_with(mut config: AppConfig) -> String {
             config.server.clone(),
         )),
         transcription: Arc::new(FakeEngine),
-        rewrite: Arc::new(OllamaRewriteEngine::new(config.rewrite.clone()).unwrap()),
+        rewrite: Arc::new(FakeWriter),
         vocabulary: None,
         history: Arc::new(DisabledHistoryRepository),
         processing_permits: Arc::new(Semaphore::new(1)),
@@ -248,6 +267,7 @@ async fn health_needs_no_binary_for_a_model_in_this_process() {
     let mut config = AppConfig::default();
     config.transcription.engine = "parakeet".to_string();
     config.transcription.model_dir = "/models/small".to_string();
+    config.rewrite.enabled = false;
     let json: Value = reqwest::get(format!("http://{}/health", serve_with(config).await))
         .await
         .unwrap()
@@ -258,4 +278,50 @@ async fn health_needs_no_binary_for_a_model_in_this_process() {
     assert_eq!(json["components"]["whisper"], "disabled");
     assert_eq!(json["components"]["model"], "ready");
     assert_eq!(json["components"]["vocabulary_hinting"], "ready");
+}
+
+async fn compose(address: &str, body: Value) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/v1/compose"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn composing_returns_the_finished_text() {
+    let mut config = AppConfig::default();
+    config.rewrite.enabled = true;
+    config.rewrite.model = "writer".to_string();
+    let address = serve_with(config).await;
+
+    let (status, json) = compose(&address, json!({"text": "  tell Sam I'm late "})).await;
+    assert_eq!(status, 200);
+    assert_eq!(json["text"], "Written: tell Sam I'm late");
+    assert_eq!(json["model"], "writer");
+    assert!(json["total_ms"].is_number());
+
+    let (status, json) = compose(&address, json!({"text": "offline"})).await;
+    assert_eq!(status, 503);
+    assert_eq!(json["error"]["code"], "ollama_unavailable");
+
+    for body in [
+        json!({"text": " "}),
+        json!({"text": "a".repeat(20_001)}),
+        json!({"text": "hi", "profile": "formal"}),
+        json!({}),
+    ] {
+        let (status, json) = compose(&address, body).await;
+        assert_eq!(status, 400);
+        assert_eq!(json["error"]["code"], "invalid_request");
+    }
+}
+
+#[tokio::test]
+async fn composing_needs_the_ai_engine() {
+    let (status, json) = compose(&serve().await, json!({"text": "hello"})).await;
+    assert_eq!(status, 503);
+    assert_eq!(json["error"]["code"], "ai_engine_disabled");
 }

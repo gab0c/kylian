@@ -17,29 +17,27 @@ public enum OnDeviceSpeech {
     /// Every language the phone can transcribe, as locale identifiers.
     public static func languages() async -> [String] {
         guard #available(iOS 26, *) else { return [] }
-        return await SpeechTranscriber.supportedLocales.map(\.identifier)
+        // "mul" is a mix of Indian languages, not one that a user could say they speak.
+        return await SpeechTranscriber.supportedLocales.map(\.identifier).filter { SpokenLanguages.code($0) != "mul" }
     }
 
-    /// The language a dictation would use, or nil when the phone has no model for it.
-    public static func resolvedLanguage(_ language: String?) async -> Locale? {
-        guard #available(iOS 26, *) else { return nil }
-        return await locale(for: language)
-    }
-
-    public static func status(language: String?) async -> NodeStatus {
+    /// - Parameter languages: what the user speaks. It is ready once it has a model for one of them.
+    public static func status(languages: [String]) async -> NodeStatus {
         guard #available(iOS 26, *), SpeechTranscriber.isAvailable else {
             return .unreachable("This iPhone can't transcribe on its own")
         }
-        guard let locale = await locale(for: language) else {
-            return .unreachable("No speech model for your iPhone's language")
+        let locales = await locales(for: languages)
+        guard let first = locales.first else {
+            return .unreachable("No speech model for your language")
         }
-        if await isInstalled(locale) {
+        let installed = await installed(locales)
+        if !installed.isEmpty {
             return .ready(HealthResponse(
-                status: "ok", ready: true, model: locale.identifier, sampleRate: 16_000,
-                device: "iPhone", authRequired: false, uptimeSeconds: 0
+                status: "ok", ready: true, model: SpeechModel.apple.title, sampleRate: 16_000,
+                device: "iPhone", authRequired: false, uptimeSeconds: 0, languages: installed.map(\.identifier)
             ))
         }
-        switch await AssetInventory.status(forModules: [transcriber(for: locale)]) {
+        switch await AssetInventory.status(forModules: [transcriber(for: first)]) {
         case .installed, .downloading: return .loading
         case .supported: return .needsDownload
         case .unsupported: return .unreachable("No speech model for this language")
@@ -47,45 +45,49 @@ public enum OnDeviceSpeech {
         }
     }
 
-    /// Downloads the model from Apple when it is missing. Call this from the app only.
-    public static func download(language: String?, onProgress: @escaping @Sendable (Progress) -> Void) async throws {
-        guard #available(iOS 26, *), let locale = await locale(for: language) else {
-            throw ParakeetError.onDeviceFailed("unsupported language")
-        }
-        // iOS limits how many languages an app may hold on to, and Kylian uses one.
-        for old in await AssetInventory.reservedLocales where !isSame(old, locale) {
+    /// Downloads the models that are missing from Apple. Call this from the app only.
+    public static func download(languages: [String], onProgress: @escaping @Sendable (Progress) -> Void) async throws {
+        guard #available(iOS 26, *) else { throw ParakeetError.onDeviceFailed("unsupported language") }
+        let locales = await locales(for: languages)
+        guard !locales.isEmpty else { throw ParakeetError.onDeviceFailed("unsupported language") }
+        // iOS limits how many languages an app may hold on to.
+        for old in await AssetInventory.reservedLocales where !locales.contains(where: { isSame($0, old) }) {
             await AssetInventory.release(reservedLocale: old)
         }
-        try await AssetInventory.reserve(locale: locale)
-        let modules = [transcriber(for: locale)]
+        for locale in locales { try await AssetInventory.reserve(locale: locale) }
+        let modules = locales.map { transcriber(for: $0) }
         guard let request = try await AssetInventory.assetInstallationRequest(supporting: modules) else { return }
         onProgress(request.progress)
         try await request.downloadAndInstall()
     }
 
-    /// Tells iOS that Kylian still needs a model that is already there, because it may remove
-    /// ones nobody asked for. Call this from the app only.
-    public static func keepModel(language: String?) async {
-        guard #available(iOS 26, *), let locale = await locale(for: language), await isInstalled(locale),
-              await !AssetInventory.reservedLocales.contains(where: { isSame($0, locale) }) else { return }
-        try? await download(language: language) { _ in }
+    /// Tells iOS that Kylian still needs the models that are already there, because it may
+    /// remove ones nobody asked for. Call this from the app only.
+    public static func keepModels(languages: [String]) async {
+        guard #available(iOS 26, *) else { return }
+        let installed = await installed(await locales(for: languages))
+        let reserved = await AssetInventory.reservedLocales
+        guard !installed.allSatisfy({ locale in reserved.contains { isSame($0, locale) } }) else { return }
+        try? await download(languages: installed.map(\.identifier)) { _ in }
     }
 
-    /// Loads the model ahead of a dictation, so a short one isn't spent waiting for it.
-    public static func prewarm(language: String?) async {
-        guard #available(iOS 26, *), let locale = await locale(for: language) else { return }
-        guard await isInstalled(locale) else { return }
-        let analyzer = SpeechAnalyzer(modules: [transcriber(for: locale)], options: analyzerOptions)
+    /// Loads the models ahead of a dictation, so a short one isn't spent waiting for them.
+    public static func prewarm(languages: [String]) async {
+        guard #available(iOS 26, *) else { return }
+        let modules = await installed(await locales(for: languages)).map { transcriber(for: $0) }
+        guard !modules.isEmpty else { return }
+        let analyzer = SpeechAnalyzer(modules: modules, options: analyzerOptions)
         try? await analyzer.prepareToAnalyze(in: OnDeviceStream.format)
         await analyzer.cancelAndFinishNow()
     }
 
-    static func openStream(language: String?, options: DictationOptions) async throws -> any NodeStream {
-        guard #available(iOS 26, *), let locale = await locale(for: language) else {
-            throw ParakeetError.onDeviceFailed("unsupported language")
-        }
-        guard await isInstalled(locale) else { throw ParakeetError.phoneNotReady }
-        return try await OnDeviceStream(transcriber: transcriber(for: locale), locale: locale, options: options)
+    static func openStream(languages: [String], options: DictationOptions) async throws -> any NodeStream {
+        guard #available(iOS 26, *) else { throw ParakeetError.phoneNotReady }
+        let installed = await installed(await locales(for: languages))
+        guard !installed.isEmpty else { throw ParakeetError.phoneNotReady }
+        return try await OnDeviceStream(
+            transcribers: installed.map { ($0, transcriber(for: $0)) }, options: options
+        )
     }
 
     @available(iOS 26, *)
@@ -96,7 +98,16 @@ public enum OnDeviceSpeech {
 
     @available(iOS 26, *)
     private static func transcriber(for locale: Locale) -> SpeechTranscriber {
-        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
+        SpeechTranscriber(
+            locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.transcriptionConfidence]
+        )
+    }
+
+    @available(iOS 26, *)
+    private static func installed(_ locales: [Locale]) async -> [Locale] {
+        var installed: [Locale] = []
+        for locale in locales where await isInstalled(locale) { installed.append(locale) }
+        return installed
     }
 
     /// `AssetInventory` only counts what this bundle asked for itself, so inside the keyboard
@@ -111,12 +122,24 @@ public enum OnDeviceSpeech {
         first.identifier(.bcp47) == second.identifier(.bcp47)
     }
 
+    /// Each language is a model of its own that has to hear everything, so there is a limit.
+    private static let maxLanguages = 3
+
+    /// The models for what the user speaks. Never one for another language: it would write
+    /// nonsense, when a computer in the list could have understood it.
     @available(iOS 26, *)
-    private static func locale(for language: String?) async -> Locale? {
-        // Only the phone's first language. Settling for another one would write nonsense,
-        // when a computer in the list could have understood it.
-        guard let wanted = (language ?? Locale.preferredLanguages.first).map(Locale.init(identifier:)),
-              let match = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else { return nil }
+    private static func locales(for languages: [String]) async -> [Locale] {
+        var locales: [Locale] = []
+        for language in languages.isEmpty ? Array(SpokenLanguages.ofPhone.prefix(1)) : languages {
+            guard locales.count < maxLanguages else { break }
+            if let locale = await locale(for: Locale(identifier: language)) { locales.append(locale) }
+        }
+        return locales
+    }
+
+    @available(iOS 26, *)
+    private static func locale(for wanted: Locale) async -> Locale? {
+        guard let match = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else { return nil }
         if match.region == wanted.region { return match }
         // Without a model for the region, iOS picks a different one every time. Take the one
         // the language is best known for, such as the United States for English.
@@ -125,7 +148,8 @@ public enum OnDeviceSpeech {
     }
 }
 
-/// One dictation on the phone's own model.
+/// One dictation on Apple's model. For someone who speaks several languages it listens for all
+/// of them at once, and keeps the one that was most sure of what it heard.
 @available(iOS 26, *)
 private final class OnDeviceStream: NodeStream {
     static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
@@ -135,42 +159,73 @@ private final class OnDeviceStream: NodeStream {
         var failure: Error?
     }
 
-    private let locale: Locale
+    private struct Heard {
+        var locale: Locale
+        var text = ""
+        /// From 0 to 1, averaged over the characters.
+        var confidence = 0.0
+    }
+
     private let options: DictationOptions
     private let analyzer: SpeechAnalyzer
     private let input: AsyncStream<AnalyzerInput>.Continuation
     /// Delivers the transcript once. Kept apart from the analyzer so that `cancel` and the
     /// deadline work even if the analyzer never answers.
-    private let outcome: AsyncThrowingStream<String, Error>
-    private let outcomeInput: AsyncThrowingStream<String, Error>.Continuation
+    private let outcome: AsyncThrowingStream<Heard, Error>
+    private let outcomeInput: AsyncThrowingStream<Heard, Error>.Continuation
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(transcriber: SpeechTranscriber, locale: Locale, options: DictationOptions) async throws {
-        self.locale = locale
+    init(transcribers: [(locale: Locale, transcriber: SpeechTranscriber)], options: DictationOptions) async throws {
         self.options = options
-        analyzer = SpeechAnalyzer(modules: [transcriber], options: OnDeviceSpeech.analyzerOptions)
+        analyzer = SpeechAnalyzer(modules: transcribers.map(\.transcriber), options: OnDeviceSpeech.analyzerOptions)
         let (audio, input) = AsyncStream<AnalyzerInput>.makeStream()
         self.input = input
-        (outcome, outcomeInput) = AsyncThrowingStream<String, Error>.makeStream()
+        (outcome, outcomeInput) = AsyncThrowingStream<Heard, Error>.makeStream()
 
         try await analyzer.start(inputSequence: audio)
+        let listening = transcribers.map { locale, transcriber in
+            Task { try await Self.listen(to: transcriber, in: locale) }
+        }
         Task { [state, outcomeInput] in
             do {
-                // A later result replaces the provisional ones it overlaps, because those are
-                // not always sent again as final. Final ones stay whatever happens.
-                var parts: [(range: CMTimeRange, isFinal: Bool, text: String)] = []
-                for try await result in transcriber.results {
-                    parts.removeAll { !$0.isFinal && $0.range.intersection(result.range).duration > .zero }
-                    parts.append((result.range, result.isFinal, String(result.text.characters)))
+                var best: Heard?
+                for task in listening {
+                    let heard = try await task.value
+                    // Equally sure, so the language the user put first wins.
+                    if heard.confidence > best?.confidence ?? -1 { best = heard }
                 }
-                parts.sort { $0.range.start < $1.range.start }
-                outcomeInput.yield(parts.map(\.text).joined())
+                if let best { outcomeInput.yield(best) }
                 outcomeInput.finish()
             } catch {
                 state.withLock { $0.failure = error }
                 outcomeInput.finish(throwing: ParakeetError.onDeviceFailed(error.localizedDescription))
             }
         }
+    }
+
+    private static func listen(to transcriber: SpeechTranscriber, in locale: Locale) async throws -> Heard {
+        // A later result replaces the provisional ones it overlaps, because those are not
+        // always sent again as final. Final ones stay whatever happens.
+        var parts: [(range: CMTimeRange, isFinal: Bool, text: AttributedString)] = []
+        for try await result in transcriber.results {
+            parts.removeAll { !$0.isFinal && $0.range.intersection(result.range).duration > .zero }
+            parts.append((result.range, result.isFinal, result.text))
+        }
+        parts.sort { $0.range.start < $1.range.start }
+
+        var heard = Heard(locale: locale)
+        var rated = 0.0
+        for text in parts.map(\.text) {
+            heard.text += String(text.characters)
+            for run in text.runs {
+                guard let confidence = run.transcriptionConfidence else { continue }
+                let length = Double(text[run.range].characters.count)
+                heard.confidence += confidence * length
+                rated += length
+            }
+        }
+        if rated > 0 { heard.confidence /= rated }
+        return heard
     }
 
     /// The analyzer drops the start of a buffer longer than about two minutes, without an error.
@@ -219,9 +274,9 @@ private final class OnDeviceStream: NodeStream {
             finalizing.cancel()
         }
 
-        for try await raw in outcome {
-            let rawText = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isEnglish = locale.language.languageCode == .english
+        for try await heard in outcome {
+            let rawText = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isEnglish = heard.locale.language.languageCode == .english
             let elapsed = started.duration(to: .now) / .milliseconds(1)
             return TranscriptionResponse(
                 text: TranscriptCleanup.clean(rawText, options: options, isEnglish: isEnglish),
@@ -229,7 +284,7 @@ private final class OnDeviceStream: NodeStream {
                 durationSeconds: seconds,
                 inferenceMs: elapsed,
                 totalMs: elapsed,
-                model: locale.identifier,
+                model: SpeechModel.apple.title,
                 mode: options.mode.rawValue
             )
         }

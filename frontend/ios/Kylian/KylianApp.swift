@@ -51,6 +51,12 @@ struct KylianApp: App {
                 .onOpenURL { url in
                     router.handleIncomingURL(url)
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    Task { await PhoneParakeet.shared.setHidden(true) }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                    Task { await PhoneParakeet.shared.setHidden(false) }
+                }
         }
     }
 }

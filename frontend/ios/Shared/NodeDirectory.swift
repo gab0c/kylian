@@ -1,5 +1,21 @@
 import Foundation
 
+/// A speech model that runs on the phone itself.
+public enum SpeechModel: String, Codable, CaseIterable, Sendable {
+    /// Part of iOS 26 and later.
+    case apple
+    case parakeet
+
+    public static var `default`: Self { OnDeviceSpeech.isSupported ? .apple : .parakeet }
+
+    public var title: String {
+        switch self {
+        case .apple: "Apple"
+        case .parakeet: "Parakeet Ultra"
+        }
+    }
+}
+
 /// Something that can transcribe. Position in the user's list is its priority.
 public struct TranscriptionNode: Codable, Identifiable, Hashable, Sendable {
     public enum Kind: String, Codable, Sendable {
@@ -13,9 +29,14 @@ public struct TranscriptionNode: Codable, Identifiable, Hashable, Sendable {
     public var address: String
     public var token: String
     public var isEnabled: Bool
-    /// The language this device listens for, or nil for the one the phone is set to.
-    /// Computers detect it themselves.
-    public var language: String?
+    /// What this device transcribes with. Computers decide that themselves.
+    public var model: SpeechModel
+    /// What the user speaks. Not saved here: `SharedStore` fills it in for a dictation.
+    public var languages: [String] = []
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, name, address, token, isEnabled, model
+    }
 
     public init(
         id: UUID = UUID(),
@@ -24,7 +45,7 @@ public struct TranscriptionNode: Codable, Identifiable, Hashable, Sendable {
         address: String = "",
         token: String = "",
         isEnabled: Bool = true,
-        language: String? = nil
+        model: SpeechModel = .default
     ) {
         self.id = id
         self.kind = kind
@@ -32,10 +53,10 @@ public struct TranscriptionNode: Codable, Identifiable, Hashable, Sendable {
         self.address = address
         self.token = token
         self.isEnabled = isEnabled
-        self.language = language
+        self.model = model
     }
 
-    /// Lists saved before the phone could transcribe have no kind.
+    /// Lists saved before the phone could transcribe have no kind, and later ones no model.
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
@@ -44,7 +65,7 @@ public struct TranscriptionNode: Codable, Identifiable, Hashable, Sendable {
         address = try values.decode(String.self, forKey: .address)
         token = try values.decode(String.self, forKey: .token)
         isEnabled = try values.decode(Bool.self, forKey: .isEnabled)
-        language = try values.decodeIfPresent(String.self, forKey: .language)
+        model = try values.decodeIfPresent(SpeechModel.self, forKey: .model) ?? .default
     }
 
     /// Fixed ID, so the app and keyboard agree on it before either has saved it.
@@ -126,16 +147,16 @@ public actor NodeDirectory {
         self.probe = probe
     }
 
-    /// The first node in the list that is ready, or nil when none is.
+    /// The first node in the list that is ready, or nil when none is. One that doesn't know
+    /// all of the user's languages writes nonsense half of the time, so it comes after the rest.
     public func best(of nodes: [TranscriptionNode], ignoringRecentChecks: Bool = false) async -> TranscriptionNode? {
         guard !nodes.isEmpty else { return nil }
         if !ignoringRecentChecks {
             let known = nodes.map(recentStatus)
             let firstUnknown = known.firstIndex { $0 == nil } ?? known.endIndex
-            if let ready = known[..<firstUnknown].firstIndex(where: { $0?.isReady == true }) {
-                return nodes[ready]
-            }
-            if firstUnknown == known.endIndex { return nil }
+            let best = Self.best(of: nodes, known)
+            if firstUnknown == known.endIndex { return best.map { nodes[$0.index] } }
+            if let best, best.index < firstUnknown, best.missing == 0 { return nodes[best.index] }
         }
 
         return await withTaskGroup(of: Event.self) { group in
@@ -156,10 +177,10 @@ public actor NodeDirectory {
                     graceEnded = true
                 }
 
-                if let ready = statuses.firstIndex(where: { $0?.isReady == true }) {
-                    if graceEnded || statuses[..<ready].allSatisfy({ $0 != nil }) {
-                        return nodes[ready]
-                    }
+                let hasAll = statuses.allSatisfy { $0 != nil }
+                if let best = Self.best(of: nodes, statuses) {
+                    let isSettled = best.missing == 0 && statuses[..<best.index].allSatisfy { $0 != nil }
+                    if hasAll || graceEnded || isSettled { return nodes[best.index] }
                     if !graceStarted {
                         graceStarted = true
                         group.addTask { [grace] in
@@ -167,12 +188,23 @@ public actor NodeDirectory {
                             return .graceEnded
                         }
                     }
-                } else if statuses.allSatisfy({ $0 != nil }) {
+                } else if hasAll {
                     return nil
                 }
             }
             return nil
         }
+    }
+
+    /// The ready node that misses the fewest of the user's languages, and the first of those.
+    static func best(
+        of nodes: [TranscriptionNode], _ statuses: [NodeStatus?]
+    ) -> (index: Int, missing: Int)? {
+        zip(nodes, statuses).enumerated().compactMap { index, pair -> (index: Int, missing: Int)? in
+            guard case .ready(let health)? = pair.1 else { return nil }
+            return (index, health.missing(of: pair.0.languages).count)
+        }
+        .min { ($0.missing, $0.index) < ($1.missing, $1.index) }
     }
 
     /// Checks every node now.

@@ -16,10 +16,13 @@ public enum HapticFeedback {
         generator.impactOccurred(intensity: 0.7)
     }
 
+    /// Kept, because making one for every key would delay the tap when typing fast.
+    private static let keyGenerator = UIImpactFeedbackGenerator(style: .light)
+
     public static func keyTap() {
         guard SharedStore.shared.enableHaptics else { return }
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred(intensity: 0.45)
+        keyGenerator.impactOccurred(intensity: 0.45)
+        keyGenerator.prepare()
     }
 
     public static func inserted() {

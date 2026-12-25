@@ -27,7 +27,9 @@ Implemented for Standard Dictation:
 - Native macOS shortcuts for Standard Dictation and AI Compose, selectable microphone input, recording, overlay, insertion, clipboard fallback, menu bar, preferences, profiles, and responsive history UI.
 - AI Compose with typed success/failure outcomes, raw-request recovery, local regeneration, built-in Standard profile selection, and linked history versions.
 - Live transcription of a recording in progress, with previews in the Linux client and, when it transcribes on the phone, the Android app.
-- Transcription on the iPhone itself, inside the keyboard, with no node or connection.
+- Transcription on the iPhone itself, inside the keyboard, with no node or connection, and a choice of two speech models.
+- Dictation on the iPhone in several languages, even in one sentence, and a dictionary that learns from your corrections.
+- A full iOS keyboard with keys laid out like Apple's, and AI Compose on the phone or a computer.
 - Structured fatal errors and typed cleanup/delivery outcomes.
 - A repository-root development launcher for the backend and macOS app.
 
@@ -37,14 +39,14 @@ Explicitly deferred:
 - Profile-specific shortcuts, custom profiles, and vocabulary screens in the macOS and Linux clients.
 - Partial transcripts while speaking in the macOS and iOS clients, and in the Android app when it uses a computer.
 - Native whisper bindings.
-- Production backend bundling, automatic backend lifecycle management, model downloads, and full onboarding.
+- Production backend bundling, automatic backend lifecycle management, model downloads outside the iOS and Android apps, and full onboarding.
 - Windows and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
 - Audio persistence.
 
 ## Run a transcription node
 
-Your iPhone can [transcribe on its own](#transcribe-on-the-iphone), so a node is optional. It helps on iOS 25 and earlier, for languages Apple has no model for, and when you mix languages.
+Your iPhone can [transcribe on its own](#transcribe-on-the-iphone), so a node is optional. It helps on older iPhones, and for AI Compose without Apple Intelligence.
 
 A node is any computer that transcribes for your phone. It runs on the CPU, needs no GPU, and stores no audio or text.
 
@@ -82,7 +84,7 @@ tailscale serve --bg 8787
 
 Anyone your tailnet lets reach that machine can use the node. Add the `https://` address it prints under Settings → Where to Transcribe in the iOS app. The LocalWhisper app works with it too.
 
-You can add several nodes. The app uses the first one in your list that answers, such as a MacBook when it is open and a home server otherwise. If a node stops mid-dictation, the next one takes over with all the audio, so nothing needs repeating.
+You can add several nodes. The app uses the first one in your list that answers and knows [your languages](#languages), such as a MacBook when it is open and a home server otherwise. A `small` node only knows English, so it comes last if you also speak something else. If a node stops mid-dictation, the next one takes over with all the audio, so nothing needs repeating.
 
 A node uses the [in-process form of Parakeet](#parakeet). `LOCAL_DICTATION_THREADS` sets how many CPU threads to use. By default it is up to four.
 
@@ -100,14 +102,45 @@ Open Kylian once and allow the microphone. Then add the keyboard in Settings →
 
 ### Transcribe on the iPhone
 
-On iOS 26 and later, Kylian can use the speech model built into iOS. It appears as **This iPhone** in Settings → Where to Transcribe, first in the list. Your voice stays on the phone, and it works in airplane mode. If Kylian shows **Download**, tap it once to get the model from Apple.
+**This iPhone** is first in Settings → Where to Transcribe. Your voice stays on the phone, and it works in airplane mode. Drag it below your computers to use it only when none of them answers, or turn it off.
 
-- Drag **This iPhone** below your computers to use it only when none of them answers, or turn it off.
-- It listens for one language at a time: the iPhone's own, unless you choose another. Nodes detect the language themselves.
-- Your dictionary, styles, and spacing work the same as on a node.
-- It needs an iPhone 12 or later.
+Choose its model under Settings → Speech Model on iPhone:
 
-On an iPhone 17, text arrived about 0.1 seconds after 2 to 20 seconds of speech, and the keyboard used at most 32 MB of memory.
+| | Apple | Parakeet Ultra |
+| --- | --- | --- |
+| Languages | 24 on iOS 27, one at a time | 25 European, even mixed in one sentence |
+| Download | From Apple, if iOS doesn't have it yet | 632 MB |
+| Needs | iOS 26 and an iPhone 12 or later | iPhone 15 Pro, or any iPhone 16 or later |
+| Five seconds of speech, on an iPhone 17 | About 0.1 s | About 0.1 s |
+
+The first time you open the keyboard with Parakeet, iOS spends about 10 seconds getting it ready. Apple's model is used until then, and also if Parakeet can't run. Your dictionary, styles, and spacing work the same with both models and on a node.
+
+### Languages
+
+List the languages you speak under Settings → Languages You Speak. It starts with the ones your iPhone is set to. Kylian then prefers whatever knows all of them, and only removes English filler words such as "um" from English.
+
+If you mix languages in a sentence, use Parakeet Ultra or a `standard` node. Apple's model listens for up to three of your languages, but writes the whole dictation in one.
+
+### Teach it your words
+
+When you correct a word that Kylian got wrong, such as a name, the keyboard asks **Learn "Kylian"?** Tap the check mark to add it to your dictionary. If you corrected several words, it asks about them one after another, and stops if you ignore it for 15 seconds. From then on Kylian writes it your way, and Parakeet Ultra also listens for it. Kylian only asks when the new word sounds like the old one and isn't in the iPhone's spelling dictionary, so rewording a sentence doesn't teach it anything. Everything it learns stays on the phone, and you can edit it in the dictionary.
+
+### Use the iPhone keyboard
+
+The keys follow the layout, sizes, and colors of Apple's keyboard, including accents on hold, the trackpad on the space bar, and auto-correction. Apple doesn't let other keyboards include its own, so there is no suggestion row and no swipe typing.
+
+The row above the keys has, from left to right:
+
+- **Menu**: opens Kylian's settings.
+- **Profile**: shows the active profile and switches it. While you speak, it covers the row with an equalizer and a timer.
+- **AI Compose** (sparkles): say what you want written, such as "tell Sam I'm running late".
+- **Dictate** (microphone): types what you say.
+
+The emoji key, or holding either round button, opens Apple's emoji keyboard with your own recents, and its ABC key brings you back. Emoji has to be one of the keyboards in Settings → General → Keyboard → Keyboards. Kylian shows its own emoji panel when it can't open Apple's: in landscape, in fields made for numbers, and on versions of iOS other than 27 unless Kylian and Emoji are your only keyboards. iOS doesn't share your recents with other keyboards, so that panel keeps its own.
+
+Settings → Keyboard Buttons can change each one to undo, next profile, next keyboard, or nothing.
+
+AI Compose uses the first entry in your list that can write. A computer needs [Ollama running and `[rewrite].enabled` on](#one-time-local-setup). The iPhone uses the model in Apple Intelligence, which needs iOS 26 and an iPhone 15 Pro or later with Apple Intelligence turned on, and also works when **This iPhone** is off. If nothing can write, Kylian types your words as you said them.
 
 ## Prerequisites
 
@@ -539,6 +572,18 @@ For clients that keep their own history. Neither stores anything. See [the compa
 `POST /v1/transcribe` takes a multipart `file` (16 kHz mono 16-bit WAV) with optional `mode` (`formal`, `casual`, `very_casual`, `raw`), `context`, `smart_spacing`, and a JSON `dictionary`.
 
 `GET /v1/stream` is a WebSocket. Send `{"type":"start"}` with the same options, then binary 16 kHz 16-bit PCM while recording, then `{"type":"stop"}`. The reply is a `final` event with `text`, `raw_text`, `duration_seconds`, `inference_ms`, `total_ms`, `model`, and `mode`, or an `error` event with a stable `code`. Silence gives empty `text`.
+
+### `POST /v1/compose`
+
+Writes what a request asks for, for clients that keep their own history. It stores nothing. AI Compose must be enabled in the configuration.
+
+```bash
+curl -H "Content-Type: application/json" \
+  -d '{"text":"tell Sam I am running late"}' \
+  http://127.0.0.1:8787/v1/compose
+```
+
+The reply has `text`, `model`, and `total_ms`. Requests hold up to 20,000 characters. Errors use the usual envelope, with `ai_engine_disabled` when local AI is off.
 
 ### `PUT /v1/history/:id/delivery`
 
