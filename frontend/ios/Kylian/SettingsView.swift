@@ -77,7 +77,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Keyboard Buttons")
                 } footer: {
-                    Text("What the two round buttons do when you hold them. iOS can't open Apple's emoji keyboard from another one, so Kylian has its own.")
+                    Text("What the two round buttons do when you hold them. For Apple's emoji keyboard instead of Kylian's, keep only Kylian and Emoji in Settings → General → Keyboard → Keyboards.")
                 }
 
                 Section {

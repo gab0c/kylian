@@ -68,6 +68,8 @@ final class KeyboardViewModel {
     let typist = Typist()
 
     @ObservationIgnored var onAdvanceKeyboard: () -> Void = {}
+    /// Switches to Apple's emoji keyboard. False when iOS would open another keyboard instead.
+    @ObservationIgnored var onOpenAppleEmoji: () -> Bool = { false }
     @ObservationIgnored var onMoveCursor: (Int) -> Void = { _ in }
     @ObservationIgnored var onKeyDown: () -> Void = {}
 
@@ -168,7 +170,7 @@ final class KeyboardViewModel {
             shiftDown: { [weak self] in self?.typist.shiftDown() },
             shiftUp: { [weak self] in self?.typist.shiftUp() },
             page: { [weak self] in self?.typist.show($0) },
-            emoji: { [weak self] in self?.showsEmoji = true },
+            emoji: { [weak self] in self?.openEmoji() },
             moveCursor: { [weak self] in
                 self?.onMoveCursor($0)
                 self?.forgetInsertion()
@@ -207,6 +209,10 @@ final class KeyboardViewModel {
 
     // MARK: - Emoji
 
+    private func openEmoji() {
+        if !onOpenAppleEmoji() { showsEmoji = true }
+    }
+
     func makeEmojiPanel() -> EmojiPanelView {
         let catalog = emojiCatalog ?? .bundled()
         emojiCatalog = catalog
@@ -242,7 +248,7 @@ final class KeyboardViewModel {
         guard action != .nothing else { return }
         HapticFeedback.startListening()
         switch action {
-        case .emoji: showsEmoji.toggle()
+        case .emoji: showsEmoji ? showsEmoji = false : openEmoji()
         case .undo: undo()
         case .nextStyle: select(mode.next)
         case .nextKeyboard: onAdvanceKeyboard()
