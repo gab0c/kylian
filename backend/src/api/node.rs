@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     audio::pcm::{self, BYTES_PER_SECOND, SAMPLE_RATE},
     cleanup::{clean, CleanupOptions, DictionaryEntry, Style},
-    errors::{ApiError, AudioError},
+    errors::{ApiError, AudioError, TranscriptionError},
     AppState,
 };
 
@@ -255,11 +255,16 @@ async fn run(
             .await
             .map_err(|_| ApiError::Internal)?;
         let inference = Instant::now();
-        let result = state
+        let raw_text = match state
             .transcription
             .transcribe_samples(samples, &state.config.transcription.default_language)
-            .await?;
-        (result.raw_text, milliseconds(inference))
+            .await
+        {
+            Ok(result) => result.raw_text,
+            Err(TranscriptionError::NoSpeechDetected) => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        (raw_text, milliseconds(inference))
     };
     let text = clean(&raw_text, options);
     let total_ms = milliseconds(started);

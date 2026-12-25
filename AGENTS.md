@@ -9,10 +9,12 @@ Kylian currently consists of:
 - A platform-neutral Rust backend in `backend/`.
 - A native macOS client in `frontend/macos/`.
 - An iOS app and keyboard in `frontend/ios/`, forked from LocalWhisper.
+- A Linux client for Wayland desktops in `frontend/linux/`.
+- A native Android client in `frontend/android/`. It is an input method; read [`frontend/android/README.md`](frontend/android/README.md) before changing it.
 
 The backend accepts audio, transcribes it locally, optionally cleans or transforms the transcript with a local LLM, stores local history, and returns structured results. The macOS client owns recording, global shortcuts, native overlays, text insertion, permissions, and other platform-specific behavior.
 
-Future clients may target Windows, Linux, mobile platforms, and browser extensions. Preserve clean backend boundaries so those clients do not depend on macOS-specific concepts.
+Future clients may target Windows and browser extensions. Preserve clean backend boundaries so no client depends on another platform's concepts.
 
 ## Current milestone
 
@@ -32,8 +34,11 @@ The backend MVP already exists. It includes:
 - `GET /health`.
 - `POST /v1/dictate`.
 - FFmpeg audio normalization.
-- whisper.cpp CLI transcription, or in-process Parakeet through sherpa-onnx.
+- whisper.cpp CLI transcription.
+- Parakeet transcription, in process through sherpa-onnx when `model_dir` is set and through `parakeet-cli` otherwise. Only `parakeet-cli` transcribes while the user is still speaking.
+- `GET /v1/dictate/stream`, the streaming form of `POST /v1/dictate`, with previews and history.
 - `POST /v1/transcribe` and `GET /v1/stream` for clients that own their history. These store nothing.
+- A personal vocabulary, with endpoints to manage it.
 - A Linux container for running a node (`Dockerfile.node`).
 - Optional Ollama rewriting.
 - Built-in profiles.
@@ -82,13 +87,13 @@ Ollama is optional. A successful transcript must not be lost because optional re
 
 ### Rust backend owns
 
-- HTTP and future streaming APIs.
+- HTTP and streaming APIs.
 - Request validation and response serialization.
 - Audio upload validation and normalization.
 - Transcription engine integration.
 - Rewrite engine integration and shared prompt rules.
 - Profile definitions and persistence.
-- Vocabulary persistence when introduced.
+- Vocabulary persistence.
 - Dictation processing history.
 - Configuration and capability reporting.
 - Typed domain and API errors.
@@ -110,8 +115,8 @@ The backend must remain platform-neutral. Do not add macOS shortcut, Accessibili
 ### Nodes and clients
 
 - A node is any computer running the backend. It must work on Linux, macOS, and Windows, so nothing it needs may be Apple-only.
-- Clients choose between nodes, and own dictation history and the personal dictionary. Nodes stay interchangeable.
-- The order of the node list is its priority. The client keeps all of a dictation's audio in memory until it has a transcript, so any node can take over.
+- The iOS app chooses between nodes, and owns its dictation history and personal dictionary, so nodes stay interchangeable. The macOS, Linux, and Android clients each use one backend, which keeps their history and vocabulary.
+- The order of the node list is its priority. The iOS app keeps all of a dictation's audio in memory until it has a transcript, so any node can take over.
 - Reach nodes through Tailscale Serve, with the backend still bound to loopback. There are no accounts.
 - iOS records inside the keyboard with a hidden web view. Never replace that with a switch to the app, except as a fallback.
 
@@ -156,6 +161,8 @@ backend/
     profiles/
     rewrite/
     transcription/
+    vocabulary/
+    cleanup.rs
     lib.rs
     main.rs
 ```
@@ -302,6 +309,13 @@ xcodebuild test -project Kylian.xcodeproj -scheme Kylian \
   -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
+Android:
+
+```bash
+cd frontend/android
+./gradlew :app:testDebugUnitTest :app:lintDebug
+```
+
 If a Swift test target does not yet exist and the milestone changes macOS behavior, add one.
 
 Shell scripts should be checked with `bash -n` and `shellcheck` when available.
@@ -345,14 +359,14 @@ Unless the active milestone or user explicitly brings them into scope, do not im
 - AI Edit Selection.
 - Profile-specific shortcuts.
 - Custom profiles.
-- Vocabulary management.
+- Vocabulary management screens in the macOS and Linux clients.
 - History regeneration and version chains.
-- Partial transcripts while speaking.
+- Partial transcripts while speaking in clients other than Linux.
 - Native whisper bindings.
 - Production backend bundling.
 - Model download UI.
 - Full onboarding.
-- Clients other than macOS and iOS.
+- Clients other than macOS, iOS, Linux, and Android.
 - Cloud sync.
 - User accounts.
 - Billing.

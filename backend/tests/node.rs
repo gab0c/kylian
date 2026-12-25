@@ -27,9 +27,15 @@ impl TranscriptionEngine for FakeEngine {
         &self,
         audio: &PreparedAudio,
         _language: &str,
+        vocabulary: &[String],
     ) -> Result<TranscriptionResult, TranscriptionError> {
         let reader = hound::WavReader::open(&audio.wav_path).unwrap();
         assert_eq!(reader.spec().sample_rate, 16_000);
+        // These clients bring their own dictionary.
+        assert!(vocabulary.is_empty());
+        if reader.duration() == 8_000 {
+            return Err(TranscriptionError::NoSpeechDetected);
+        }
         assert_eq!(reader.duration(), 16_000);
         Ok(TranscriptionResult {
             raw_text: "Um, testing tail scale.".to_string(),
@@ -42,7 +48,10 @@ impl TranscriptionEngine for FakeEngine {
 }
 
 async fn serve() -> String {
-    let mut config = AppConfig::default();
+    serve_with(AppConfig::default()).await
+}
+
+async fn serve_with(mut config: AppConfig) -> String {
     config.rewrite.enabled = false;
     config.history.enabled = false;
     config.server.max_audio_duration_seconds = 2;
@@ -53,6 +62,7 @@ async fn serve() -> String {
         )),
         transcription: Arc::new(FakeEngine),
         rewrite: Arc::new(OllamaRewriteEngine::new(config.rewrite.clone()).unwrap()),
+        vocabulary: None,
         history: Arc::new(DisabledHistoryRepository),
         processing_permits: Arc::new(Semaphore::new(1)),
         started_at: std::time::Instant::now(),
@@ -143,6 +153,18 @@ async fn silence_is_empty_text_and_never_reaches_the_model() {
 }
 
 #[tokio::test]
+async fn sound_without_words_is_empty_text_too() {
+    let events = stream(vec![
+        control(json!({"type": "start"})),
+        Message::Binary(speech(8_000)),
+        control(json!({"type": "stop"})),
+    ])
+    .await;
+    assert_eq!(events[1]["type"], "final");
+    assert_eq!(events[1]["text"], "");
+}
+
+#[tokio::test]
 async fn cancelling_and_misuse_end_the_stream() {
     let start = || control(json!({"type": "start"}));
     let cancelled = stream(vec![start(), control(json!({"type": "cancel"}))]).await;
@@ -219,4 +241,21 @@ async fn health_has_what_clients_need_to_pick_a_node() {
     assert_eq!(json["auth_required"], false);
     assert!(json["uptime_seconds"].is_number() && json["device"].is_string());
     assert_eq!(json["components"]["history"], "disabled");
+}
+
+#[tokio::test]
+async fn health_needs_no_binary_for_a_model_in_this_process() {
+    let mut config = AppConfig::default();
+    config.transcription.engine = "parakeet".to_string();
+    config.transcription.model_dir = "/models/small".to_string();
+    let json: Value = reqwest::get(format!("http://{}/health", serve_with(config).await))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(json["ready"], true);
+    assert_eq!(json["components"]["whisper"], "disabled");
+    assert_eq!(json["components"]["model"], "ready");
+    assert_eq!(json["components"]["vocabulary_hinting"], "ready");
 }

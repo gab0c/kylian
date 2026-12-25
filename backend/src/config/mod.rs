@@ -1,9 +1,14 @@
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{errors::ConfigError, profiles::Profile};
+use crate::{
+    errors::ConfigError, profiles::Profile, transcription::parakeet_cli::supports_language,
+};
 
 pub const MULTIPART_BODY_OVERHEAD_BYTES: u64 = 16 * 1024;
 pub const MAX_CONFIGURED_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
@@ -45,11 +50,13 @@ pub struct AudioConfig {
 #[serde(default)]
 pub struct TranscriptionConfig {
     /// `whisper_cpp` runs whisper-cli per request. `parakeet` keeps a model
-    /// loaded in this process and needs no other binaries.
+    /// loaded in this process if `model_dir` is set, and otherwise runs
+    /// parakeet-cli from `binary_path` with `model_path`.
     pub engine: String,
-    /// Directory holding a Parakeet model. Only used by `parakeet`.
+    /// Directory holding a Parakeet model to run in this process.
     pub model_dir: String,
-    /// Inference threads for `parakeet`. Zero picks a value for this machine.
+    /// Inference threads for the model in `model_dir`. Zero picks a value for
+    /// this machine.
     pub num_threads: usize,
     pub binary_path: String,
     pub model_path: String,
@@ -113,6 +120,20 @@ impl Default for TranscriptionConfig {
             default_language: "en".to_string(),
             timeout_seconds: 300,
         }
+    }
+}
+
+impl TranscriptionConfig {
+    pub fn runs_parakeet_in_process(&self) -> bool {
+        self.engine == PARAKEET_ENGINE && !self.model_dir.trim().is_empty()
+    }
+
+    /// The default binary, whisper-cli, does not run Parakeet models.
+    fn has_parakeet_cli(&self) -> bool {
+        Path::new(self.binary_path.trim())
+            .file_stem()
+            .is_some_and(|name| name != "whisper-cli")
+            && !self.model_path.trim().is_empty()
     }
 }
 
@@ -314,12 +335,15 @@ impl AppConfig {
         match self.transcription.engine.as_str() {
             WHISPER_CPP_ENGINE => {}
             PARAKEET_ENGINE => {
-                if self.transcription.model_dir.trim().is_empty() {
+                if self.transcription.runs_parakeet_in_process() {
+                    self.transcription.model_dir = expand_path(&self.transcription.model_dir);
+                } else if !self.transcription.has_parakeet_cli() {
                     return Err(ConfigError::InvalidValue(
-                        "transcription.model_dir is required for the parakeet engine".to_string(),
+                        "the parakeet engine needs either transcription.model_dir, or \
+                         transcription.binary_path and transcription.model_path for parakeet-cli"
+                            .to_string(),
                     ));
                 }
-                self.transcription.model_dir = expand_path(&self.transcription.model_dir);
             }
             _ => {
                 return Err(ConfigError::InvalidValue(
@@ -349,6 +373,14 @@ impl AppConfig {
         }
         validate_language(&self.transcription.default_language)
             .map_err(|_| ConfigError::InvalidValue("transcription.default_language must be auto or a lowercase 2-3 letter language code".to_string()))?;
+        if self.transcription.engine == PARAKEET_ENGINE
+            && !self.transcription.runs_parakeet_in_process()
+            && !supports_language(&self.transcription.default_language)
+        {
+            return Err(ConfigError::InvalidValue(
+                "transcription.default_language is not supported by parakeet-cli".to_string(),
+            ));
+        }
         validate_loopback_url(&self.rewrite.base_url)?;
         self.history.database_path = expand_path(&self.history.database_path);
         Ok(())

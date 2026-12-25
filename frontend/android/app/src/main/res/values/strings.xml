@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kylian</string>
+    <string name="keyboard_name">Kylian voice</string>
+    <string name="keyboard_subtype">Voice</string>
+
+    <!-- Voice panel -->
+    <string name="mode_dictation">Dictation</string>
+    <string name="mode_compose">AI Compose</string>
+    <string name="open_settings">Open Kylian</string>
+    <string name="backspace">Backspace</string>
+    <string name="space">Space</string>
+    <string name="enter">Enter</string>
+    <string name="cancel_dictation">Cancel and go back to the keyboard</string>
+    <string name="back_to_keyboard">Back to the keyboard</string>
+    <string name="start_dictation">Start dictation</string>
+    <string name="finish_dictation">Done</string>
+    <string name="send_again">Send again</string>
+
+    <string name="panel_idle">Tap to talk</string>
+    <string name="panel_starting">Starting the microphone…</string>
+    <string name="panel_listening">Listening. Tap the check mark when you’re done.</string>
+    <string name="panel_listening_compose">Say what to write. Tap the check mark when you’re done.</string>
+    <string name="panel_transcribing">Transcribing…</string>
+    <string name="panel_composing">Writing…</string>
+    <string name="panel_slow">Still working. Tap to send it again.</string>
+    <string name="panel_inserted">Inserted</string>
+    <string name="panel_copied">Copied to clipboard</string>
+    <string name="panel_password">Dictation is off in password fields</string>
+    <string name="panel_no_server">Connect Kylian to your computer first</string>
+    <string name="panel_offline">Can’t reach your computer yet. Keep talking, Kylian will try again.</string>
+
+    <string name="failure_permission">Kylian needs microphone access. Tap to allow it.</string>
+    <string name="failure_microphone">The microphone is busy or unavailable</string>
+    <string name="failure_muted">The microphone is off. Check the microphone toggle in Quick Settings.</string>
+    <string name="failure_no_speech">Didn’t hear any speech</string>
+    <string name="failure_unreachable">Can’t reach your computer. Your recording is kept. Tap to try again.</string>
+    <string name="failure_compose">The AI couldn’t finish. Your recording is kept. Tap to try again.</string>
+    <string name="failure_server">%1$s. Tap to try again.</string>
+
+    <!-- App -->
+    <string name="tab_dictation">Dictation</string>
+    <string name="tab_dictionary">Dictionary</string>
+    <string name="tab_history">History</string>
+    <string name="setup_done">Done</string>
+    <string name="setup_server">Your computer</string>
+    <string name="setup_server_needed">Tap to connect to the computer that runs Kylian</string>
+    <string name="setup_server_checking">Connecting to %1$s…</string>
+    <string name="setup_server_unreachable">Can’t reach %1$s. Check that Kylian is running and that this phone is on the same private network.</string>
+    <string name="setup_server_degraded">Connected, but it can’t transcribe yet. Missing: %1$s</string>
+    <string name="setup_server_ready">Connected to %1$s</string>
+    <string name="setup_server_ready_compose">Connected to %1$s, with AI Compose</string>
+    <string name="setup_microphone">Microphone</string>
+    <string name="setup_microphone_done">Allowed. Kylian only listens while its keyboard is open.</string>
+    <string name="setup_microphone_needed">Tap to allow microphone access</string>
+    <string name="setup_keyboard">Voice keyboard</string>
+    <string name="setup_keyboard_done">On. Switch to it with the keyboard button at the bottom of the screen.</string>
+    <string name="setup_keyboard_needed">Tap to turn on “Kylian voice”</string>
+    <string name="try_it">Try it here</string>
+    <string name="try_it_detail">Tap this field, then switch to Kylian with the keyboard button at the bottom right.</string>
+    <string name="profile">Profile</string>
+    <string name="language">Language</string>
+    <string name="language_server_default">Set by your computer</string>
+    <string name="language_automatic">Detect automatically</string>
+    <string name="start_on_switch">Listen right away</string>
+    <string name="start_on_switch_detail">Start recording as soon as you switch to Kylian</string>
+
+    <string name="server_title">Connect to your computer</string>
+    <string name="server_explanation">Everything you dictate is sent to this address. Only use a computer you trust.</string>
+    <string name="server_label">Address</string>
+    <string name="server_placeholder" translatable="false">https://my-computer.tailnet.ts.net</string>
+    <string name="server_connect">Connect</string>
+    <string name="server_connecting">Connecting…</string>
+    <string name="server_invalid">That doesn’t look like an address</string>
+    <string name="server_insecure">Use https:// for addresses outside your private network</string>
+    <string name="server_unreachable">No Kylian backend answered at this address</string>
+    <string name="server_local_network">Kylian needs local network access to reach this address</string>
+
+    <string name="dictionary_explanation">Names and words Kylian should spell your way. They apply from your next dictation.</string>
+    <string name="dictionary_label">Word or short phrase</string>
+    <string name="dictionary_add">Add</string>
+    <string name="dictionary_save">Save</string>
+    <string name="dictionary_edit">Edit word</string>
+    <string name="dictionary_usage">%1$d of %2$d words</string>
+    <string name="dictionary_unsupported">Your computer runs an older Kylian backend without a dictionary. Update it to use this.</string>
+    <string name="dictionary_unreachable">Can’t reach your computer, where the dictionary is kept</string>
+    <string name="add_to_dictionary">Add to Kylian dictionary</string>
+    <string name="added_to_dictionary">Added “%1$s” to the dictionary</string>
+
+    <string name="history_empty">Your dictations will show up here</string>
+    <string name="history_unreachable">Can’t reach your computer, where history is kept</string>
+    <string name="history_more">Show more</string>
+    <string name="history_heard">What Kylian heard</string>
+    <string name="history_compose_failed">%1$s · AI didn’t finish</string>
+    <string name="history_retry">Try again</string>
+    <string name="history_delete">Delete</string>
+</resources>

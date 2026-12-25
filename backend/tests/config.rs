@@ -89,6 +89,15 @@ fn rejects_non_loopback_ollama_url() {
 }
 
 #[test]
+fn accepts_only_known_transcription_engines() {
+    let mut config = AppConfig::default();
+    config.transcription.default_language = "ja".to_string();
+    assert!(config.validate().is_ok());
+    config.transcription.engine = "cloud".to_string();
+    assert!(config.validate().is_err());
+}
+
+#[test]
 fn rejects_upload_limit_that_cannot_include_multipart_overhead() {
     let mut config = AppConfig::default();
     config.server.max_upload_bytes = u64::MAX;
@@ -223,17 +232,63 @@ fn env_overrides_are_supported_through_load() {
     assert_eq!(config.server.port, 8788);
 }
 
+fn parakeet(settings: &str) -> AppConfig {
+    toml::from_str(&format!(
+        "[transcription]\nengine = \"parakeet\"\n{settings}"
+    ))
+    .unwrap()
+}
+
 #[test]
-fn parakeet_needs_a_model_directory_and_unknown_engines_are_refused() {
-    let mut config = AppConfig::default();
-    config.transcription.engine = "parakeet".to_string();
-    assert!(config.validate().is_err());
-    config.transcription.model_dir = "/models/small".to_string();
-    assert!(config.validate().is_ok());
+fn parakeet_runs_in_process_when_it_has_a_model_directory() {
+    let mut config = parakeet("model_dir = \"~/models/small\"");
+    config.validate().unwrap();
+    assert!(config.transcription.runs_parakeet_in_process());
+    assert_eq!(
+        config.transcription.model_dir,
+        expand_path("~/models/small")
+    );
     config.transcription.num_threads = 65;
     assert!(config.validate().is_err());
 
-    let mut config = AppConfig::default();
-    config.transcription.engine = "other".to_string();
+    // The directory also wins over settings for parakeet-cli.
+    let mut config = parakeet(
+        "model_dir = \"/models/small\"\nbinary_path = \"parakeet-cli\"\nmodel_path = \"/m.bin\"",
+    );
+    config.validate().unwrap();
+    assert!(config.transcription.runs_parakeet_in_process());
+}
+
+#[test]
+fn parakeet_runs_parakeet_cli_without_a_model_directory() {
+    let mut config = parakeet("binary_path = \"/bin/parakeet-cli\"\nmodel_path = \"/m.bin\"");
+    config.validate().unwrap();
+    assert!(!config.transcription.runs_parakeet_in_process());
+    config.transcription.default_language = "ja".to_string();
     assert!(config.validate().is_err());
+}
+
+#[test]
+fn parakeet_without_either_form_is_refused_with_both_options_named() {
+    for settings in [
+        "",
+        "model_dir = \" \"",
+        "binary_path = \"parakeet-cli\"",
+        // whisper-cli can't run Parakeet models.
+        "model_path = \"/m.bin\"",
+        "binary_path = \"/bin/whisper-cli\"\nmodel_path = \"/m.bin\"",
+    ] {
+        let error = parakeet(settings).validate().unwrap_err().to_string();
+        for name in ["model_dir", "binary_path", "model_path", "parakeet-cli"] {
+            assert!(error.contains(name), "{settings:?}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_model_directory_does_not_change_whisper() {
+    let mut config = AppConfig::default();
+    config.transcription.model_dir = "/models/small".to_string();
+    config.validate().unwrap();
+    assert!(!config.transcription.runs_parakeet_in_process());
 }

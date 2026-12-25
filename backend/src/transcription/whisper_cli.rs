@@ -7,7 +7,8 @@ use crate::{
     audio::PreparedAudio,
     config::{validate_language, TranscriptionConfig},
     errors::TranscriptionError,
-    transcription::{TranscriptionEngine, TranscriptionResult},
+    transcription::{cli, TranscriptionEngine, TranscriptionResult},
+    vocabulary::{CHARACTER_LIMIT, ENTRY_LIMIT, TERM_LIMIT},
 };
 
 #[derive(Clone)]
@@ -20,13 +21,17 @@ impl WhisperCliTranscriptionEngine {
         Self { config }
     }
 
+    /// Leaves out `--no-timestamps`, which does more than its name says. Whisper works in windows of
+    /// 30 seconds, and without timestamps it can't tell where in the window its text ended, so it
+    /// loses whatever follows. The text file never contains timestamps.
     pub fn command_args<'a>(
         &self,
         wav_path: &'a Path,
         output_prefix: &'a Path,
         language: &str,
+        vocabulary: &[String],
     ) -> Vec<String> {
-        vec![
+        let mut args = vec![
             "--model".to_string(),
             self.config.model_path.clone(),
             "--file".to_string(),
@@ -37,8 +42,21 @@ impl WhisperCliTranscriptionEngine {
             "--output-file".to_string(),
             output_prefix.to_string_lossy().into_owned(),
             "--no-prints".to_string(),
-            "--no-timestamps".to_string(),
-        ]
+        ];
+        if !vocabulary.is_empty()
+            && vocabulary.len() <= ENTRY_LIMIT
+            && vocabulary.iter().all(|term| {
+                !term.is_empty()
+                    && !term.contains(char::is_control)
+                    && term.chars().count() <= TERM_LIMIT
+            })
+        {
+            let prompt = vocabulary.join(", ");
+            if prompt.chars().count() <= CHARACTER_LIMIT + 2 * (vocabulary.len() - 1) {
+                args.extend(["--prompt".to_owned(), prompt]);
+            }
+        }
+        args
     }
 }
 
@@ -48,89 +66,39 @@ impl TranscriptionEngine for WhisperCliTranscriptionEngine {
         &self,
         audio: &PreparedAudio,
         language: &str,
+        vocabulary: &[String],
     ) -> Result<TranscriptionResult, TranscriptionError> {
         validate_language(language).map_err(|_| TranscriptionError::InvalidLanguage)?;
-        let binary_path = self.config.binary_path.clone();
-        let binary_available =
-            tokio::task::spawn_blocking(move || which::which(binary_path).is_ok())
-                .await
-                .unwrap_or(false);
-        if !binary_available {
-            return Err(TranscriptionError::BinaryMissing);
-        }
-        if self.config.model_path.is_empty()
-            || !tokio::fs::metadata(&self.config.model_path)
-                .await
-                .is_ok_and(|metadata| metadata.is_file())
-        {
-            return Err(TranscriptionError::ModelMissing);
-        }
-
         let output_prefix = audio.temp_dir.path().join("transcript");
-        let args = self.command_args(&audio.wav_path, &output_prefix, language);
-        let mut child = Command::new(&self.config.binary_path)
-            .args(args)
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| TranscriptionError::BinaryMissing)?;
-
-        let timeout = Duration::from_secs(self.config.timeout_seconds);
-        let status = tokio::time::timeout(timeout, child.wait())
-            .await
-            .map_err(|_| TranscriptionError::Timeout(timeout))?
-            .map_err(|_| TranscriptionError::Failed)?;
-
-        if !status.success() {
-            return Err(TranscriptionError::Failed);
-        }
-
-        let text_path = output_prefix.with_extension("txt");
-        let output = tokio::fs::read_to_string(text_path)
-            .await
-            .map_err(|_| TranscriptionError::Failed)?;
-        let raw_text = normalize_transcript(output)?;
-
+        let terms = if vocabulary.is_empty() || supports_prompt(&self.config.binary_path).await {
+            vocabulary
+        } else {
+            &[]
+        };
+        let args = self.command_args(&audio.wav_path, &output_prefix, language, terms);
+        let raw_text = cli::run(&self.config, args, &output_prefix).await?;
         Ok(TranscriptionResult { raw_text })
     }
 
     fn model_name(&self) -> String {
-        Path::new(&self.config.model_path).file_stem().map_or_else(
-            || "whisper".to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        )
+        cli::model_name(&self.config)
     }
 }
 
-fn normalize_transcript(output: String) -> Result<String, TranscriptionError> {
-    let raw_text = output.replace("\r\n", "\n").trim().to_string();
-    if raw_text.is_empty() {
-        Err(TranscriptionError::Failed)
-    } else {
-        Ok(raw_text)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::normalize_transcript;
-    use crate::errors::TranscriptionError;
-
-    #[test]
-    fn rejects_blank_whisper_output() {
-        assert!(matches!(
-            normalize_transcript(" \r\n\t ".to_string()),
-            Err(TranscriptionError::Failed)
-        ));
-    }
-
-    #[test]
-    fn trims_and_normalizes_whisper_output() {
-        assert_eq!(
-            normalize_transcript("  first line\r\nsecond line \n".to_string()).unwrap(),
-            "first line\nsecond line"
-        );
-    }
+// whisper.cpp prints help to stderr. Some builds use stdout instead.
+pub(crate) async fn supports_prompt(binary: &str) -> bool {
+    let mut command = Command::new(binary);
+    command
+        .arg("--help")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(2), command.output()).await
+    else {
+        return false;
+    };
+    [output.stdout, output.stderr].iter().any(|stream| {
+        stream
+            .split(u8::is_ascii_whitespace)
+            .any(|arg| arg == b"--prompt")
+    })
 }

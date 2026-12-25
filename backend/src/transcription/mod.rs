@@ -1,4 +1,8 @@
+mod cli;
+pub mod live;
 pub mod parakeet;
+pub mod parakeet_cli;
+pub mod vocabulary;
 pub mod whisper_cli;
 
 use async_trait::async_trait;
@@ -8,7 +12,9 @@ use crate::{
     errors::TranscriptionError,
 };
 
+pub use live::LiveTranscription;
 pub use parakeet::ParakeetTranscriptionEngine;
+pub use parakeet_cli::ParakeetCliTranscriptionEngine;
 pub use whisper_cli::WhisperCliTranscriptionEngine;
 
 #[derive(Clone, Debug)]
@@ -22,10 +28,22 @@ pub trait TranscriptionEngine: Send + Sync {
         &self,
         audio: &PreparedAudio,
         language: &str,
+        vocabulary: &[String],
     ) -> Result<TranscriptionResult, TranscriptionError>;
 
-    /// Transcribes 16 kHz mono samples. Engines that only read files get a
-    /// request-scoped temporary WAV, removed when the call ends.
+    fn supports_language(&self, _language: &str) -> bool {
+        true
+    }
+
+    /// Starts transcribing audio that is still being recorded, if the engine can and is free. This
+    /// only saves time: when it is not available or fails, `transcribe` does the whole job.
+    fn start_live(&self, _vocabulary: &[String]) -> Option<LiveTranscription> {
+        None
+    }
+
+    /// Transcribes 16 kHz mono samples for clients that keep their own
+    /// dictionary, so the backend's vocabulary is not applied. Engines that only
+    /// read files get a request-scoped temporary WAV, removed when the call ends.
     async fn transcribe_samples(
         &self,
         samples: Vec<f32>,
@@ -34,7 +52,7 @@ pub trait TranscriptionEngine: Send + Sync {
         let audio = tokio::task::spawn_blocking(move || write_temporary_wav(&samples))
             .await
             .map_err(|_| TranscriptionError::Failed)??;
-        self.transcribe(&audio, language).await
+        self.transcribe(&audio, language, &[]).await
     }
 
     fn model_name(&self) -> String {

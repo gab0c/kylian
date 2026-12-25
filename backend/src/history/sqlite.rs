@@ -20,6 +20,10 @@ pub struct SqliteHistoryRepository {
 }
 
 impl SqliteHistoryRepository {
+    pub(crate) fn pool(&self) -> SqlitePool {
+        self.pool.clone()
+    }
+
     pub async fn connect(database_path: &str) -> Result<Self, HistoryError> {
         if let Some(parent) = Path::new(database_path)
             .parent()

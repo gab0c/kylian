@@ -24,7 +24,7 @@ use crate::{
     },
     config::TranscriptionConfig,
     errors::{AppError, TranscriptionError},
-    transcription::{TranscriptionEngine, TranscriptionResult},
+    transcription::{vocabulary::apply_vocabulary, TranscriptionEngine, TranscriptionResult},
 };
 
 /// Memory use grows with the piece length, which matters on small machines.
@@ -101,12 +101,19 @@ impl TranscriptionEngine for ParakeetTranscriptionEngine {
         &self,
         audio: &PreparedAudio,
         language: &str,
+        vocabulary: &[String],
     ) -> Result<TranscriptionResult, TranscriptionError> {
         let bytes = tokio::fs::read(&audio.wav_path)
             .await
             .map_err(|_| TranscriptionError::Failed)?;
         let samples = pcm::from_wav(&bytes).map_err(|_| TranscriptionError::Failed)?;
-        self.transcribe_samples(samples, language).await
+        let result = self.transcribe_samples(samples, language).await?;
+        if result.raw_text.is_empty() {
+            return Err(TranscriptionError::NoSpeechDetected);
+        }
+        Ok(TranscriptionResult {
+            raw_text: apply_vocabulary(&result.raw_text, vocabulary),
+        })
     }
 
     /// The language is not used: each Parakeet model either detects it or only
