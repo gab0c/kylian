@@ -86,7 +86,6 @@
     <string name="setup_keyboard_action">Turn on</string>
     <string name="try_it">Try it here</string>
     <string name="try_it_detail">Tap this field, then switch to Kylian with the keyboard button at the bottom right.</string>
-    <string name="profile">Profile</string>
     <string name="language">Language</string>
     <string name="language_server_default">Set by your computer</string>
     <string name="language_automatic">Detect automatically</string>

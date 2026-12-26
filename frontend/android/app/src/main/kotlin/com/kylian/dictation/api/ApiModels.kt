@@ -29,17 +29,6 @@ data class Health(val components: Map<String, String>) {
     }
 }
 
-data class Profile(val id: String, val name: String, val description: String) {
-    companion object {
-        fun parseList(json: JSONObject): List<Profile> = json.getJSONArray("profiles").let { items ->
-            List(items.length()) { index ->
-                val item = items.getJSONObject(index)
-                Profile(item.getString("id"), item.getString("name"), item.getString("description"))
-            }
-        }
-    }
-}
-
 data class DictationResult(
     val id: String,
     val finalText: String,

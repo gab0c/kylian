@@ -60,7 +60,6 @@ import com.kylian.dictation.R
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.Health
 import com.kylian.dictation.api.KylianApi
-import com.kylian.dictation.api.Profile
 import com.kylian.dictation.api.ServerAddress
 import com.kylian.dictation.api.UnreachableException
 import com.kylian.dictation.local.DownloadError
@@ -93,7 +92,6 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
     var microphoneAllowed by remember { mutableStateOf(context.isGranted(Manifest.permission.RECORD_AUDIO)) }
     var keyboardEnabled by remember { mutableStateOf(context.isKeyboardEnabled()) }
     var status by remember { mutableStateOf<ServerStatus>(ServerStatus.Checking) }
-    var profiles by remember { mutableStateOf(emptyList<Profile>()) }
     var editingServer by rememberSaveable { mutableStateOf(false) }
     var managingModels by rememberSaveable { mutableStateOf(false) }
     var microphoneAsked by rememberSaveable { mutableStateOf(false) }
@@ -114,7 +112,6 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
         if (status !is ServerStatus.Connected) status = ServerStatus.Checking
         status = try {
             val health = app.api.health()
-            profiles = app.api.profiles()
             ServerStatus.Connected(health)
         } catch (_: UnreachableException) {
             ServerStatus.Unreachable
@@ -220,7 +217,6 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 supportingContent = { Text(stringResource(R.string.language_parakeet_auto)) },
             )
         } else {
-            ProfileRow(profiles, settings.profile) { id -> app.preferences.update { it.copy(profile = id) } }
             LanguageRow(settings.language) { code -> app.preferences.update { it.copy(language = code) } }
         }
 
@@ -497,18 +493,6 @@ private fun TryIt() {
 }
 
 @Composable
-private fun ProfileRow(profiles: List<Profile>, selected: String, onSelect: (String) -> Unit) {
-    val current = profiles.firstOrNull { it.id == selected }
-    MenuRow(
-        title = stringResource(R.string.profile),
-        value = current?.name ?: selected.replace('_', ' ').replaceFirstChar(Char::uppercase),
-        detail = current?.description,
-        options = profiles.map { it.id to it.name },
-        onSelect = onSelect,
-    )
-}
-
-@Composable
 private fun LanguageRow(selected: String?, onSelect: (String?) -> Unit) {
     val serverDefault = stringResource(R.string.language_server_default)
     val automatic = stringResource(R.string.language_automatic)
@@ -520,7 +504,6 @@ private fun LanguageRow(selected: String?, onSelect: (String?) -> Unit) {
     MenuRow(
         title = stringResource(R.string.language),
         value = name(selected),
-        detail = null,
         options = (listOf(null, "auto") + LANGUAGES).map { it to name(it) },
         onSelect = onSelect,
     )
@@ -530,7 +513,6 @@ private fun LanguageRow(selected: String?, onSelect: (String?) -> Unit) {
 private fun <T> MenuRow(
     title: String,
     value: String,
-    detail: String?,
     options: List<Pair<T, String>>,
     onSelect: (T) -> Unit,
 ) {
@@ -538,7 +520,6 @@ private fun <T> MenuRow(
     ListItem(
         modifier = Modifier.clickable(enabled = options.isNotEmpty()) { open = true },
         headlineContent = { Text(title) },
-        supportingContent = detail?.let { { Text(it) } },
         trailingContent = {
             Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {

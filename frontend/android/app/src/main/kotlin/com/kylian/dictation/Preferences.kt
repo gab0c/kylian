@@ -18,12 +18,11 @@ data class Settings(
     val engineMode: EngineMode,
     val localModelId: String,
     val serverUrl: String?,
-    val profile: String,
     val language: String?,
     val startOnSwitch: Boolean,
 ) {
     val localModel: ParakeetModel get() = ParakeetModel.byId(localModelId)
-    val dictation get() = DictationSettings(profile, language)
+    val dictation get() = DictationSettings(language)
 }
 
 class Preferences(context: Context) {
@@ -37,7 +36,6 @@ class Preferences(context: Context) {
             putString(ENGINE_MODE, next.engineMode.wire)
             putString(LOCAL_MODEL_ID, next.localModelId)
             putString(SERVER_URL, next.serverUrl)
-            putString(PROFILE, next.profile)
             putString(LANGUAGE, next.language)
             putBoolean(START_ON_SWITCH, next.startOnSwitch)
         }
@@ -64,7 +62,6 @@ class Preferences(context: Context) {
             engineMode = engineMode,
             localModelId = ParakeetModel.byId(store.getString(LOCAL_MODEL_ID, null)).id,
             serverUrl = serverUrl,
-            profile = store.getString(PROFILE, null) ?: DEFAULT_PROFILE,
             language = store.getString(LANGUAGE, null),
             startOnSwitch = store.getBoolean(START_ON_SWITCH, true),
         )
@@ -74,10 +71,8 @@ class Preferences(context: Context) {
         const val ENGINE_MODE = "engine_mode"
         const val LOCAL_MODEL_ID = "local_model_id"
         const val SERVER_URL = "server_url"
-        const val PROFILE = "profile"
         const val LANGUAGE = "language"
         const val START_ON_SWITCH = "start_on_switch"
         const val KEYBOARD_SELECTED = "keyboard_selected"
-        const val DEFAULT_PROFILE = "default"
     }
 }

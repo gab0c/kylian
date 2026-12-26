@@ -31,7 +31,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DictationControllerTest {
-    private val settings = DictationSettings("default", null)
+    private val settings = DictationSettings(null)
 
     private class FakeTarget(override var focus: Any?, var accepts: Boolean = true) : TextTarget {
         override var keepsHistory = true

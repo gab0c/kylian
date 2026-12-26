@@ -23,7 +23,7 @@ import java.net.Socket
 class KylianApiTest {
     private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
     private val api = KylianApi("http://127.0.0.1:${server.localPort}/prefix")
-    private val standard = DictationRequest(DictationMode.STANDARD, "very_casual", "en")
+    private val standard = DictationRequest(DictationMode.STANDARD, "en")
 
     @After
     fun closeServer() = server.close()
@@ -50,12 +50,35 @@ class KylianApiTest {
                     assertTrue(rest.contains("\u0002\u0002"))
                     assertTrue(rest.contains("name=\"mode\"\r\n\r\nai_compose\r\n--"))
                     assertTrue(rest.contains("name=\"language\"\r\n\r\nen\r\n--"))
-                    // The backend rejects AI Compose requests that name a profile.
                     assertFalse(rest.contains("name=\"profile\""))
                     socket.answer(200, DICTATION_JSON)
                 }
             }
             assertEquals("hello there", result.await().finalText)
+        }
+    }
+
+    @Test
+    fun neitherModeSendsAProfile() = runBlocking {
+        for (mode in DictationMode.entries) {
+            val audio = PcmBuffer().apply {
+                append(ByteArray(CHUNK), CHUNK)
+                close()
+            }
+            val result = async(Dispatchers.IO) { api.dictate(audio) { DictationRequest(mode, "en") } }
+            withTimeout(TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        socket.getInputStream().readUntil("\r\n\r\n")
+                        val body = socket.getInputStream().readUntil("0\r\n\r\n")
+                        assertTrue(body.contains("name=\"mode\"\r\n\r\n${mode.wire}\r\n--"))
+                        assertTrue(body.contains("name=\"language\"\r\n\r\nen\r\n--"))
+                        assertFalse(body.contains("name=\"profile\""))
+                        socket.answer(200, DICTATION_JSON)
+                    }
+                }
+                assertEquals("hello there", result.await().finalText)
+            }
         }
     }
 

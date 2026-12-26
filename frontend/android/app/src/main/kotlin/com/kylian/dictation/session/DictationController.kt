@@ -84,7 +84,7 @@ class DictationController(
 
     fun start(mode: DictationMode, settings: DictationSettings) {
         if (state.value is DictationState.Listening || state.value is DictationState.Transcribing) return
-        val request = DictationRequest(mode, settings.profile, settings.language)
+        val request = DictationRequest(mode, settings.language)
         val next = Session(connect(), request).also { it.aimAt(target) }
         session = next
         mutableMeter.value = Meter()

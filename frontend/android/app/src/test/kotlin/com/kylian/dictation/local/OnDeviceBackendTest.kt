@@ -38,7 +38,7 @@ class OnDeviceBackendTest {
         val previews = mutableListOf<String>()
         val pcm = PcmBuffer()
         val task = async {
-            backend.dictate(pcm, previews::add) { DictationRequest(DictationMode.STANDARD, "default", null) }
+            backend.dictate(pcm, previews::add) { DictationRequest(DictationMode.STANDARD, null) }
         }
         // Feed odd-sized chunks to verify leftover byte stitching works cleanly.
         val raw = ByteBuffer.allocate(16_000).order(ByteOrder.LITTLE_ENDIAN)
@@ -77,7 +77,7 @@ class OnDeviceBackendTest {
         assertThrows(ModelNotReadyException::class.java) {
             runBlocking {
                 val buf = PcmBuffer().apply { close() }
-                missing.dictate(buf) { DictationRequest(DictationMode.STANDARD, "default", null) }
+                missing.dictate(buf) { DictationRequest(DictationMode.STANDARD, null) }
             }
         }
 
@@ -94,7 +94,7 @@ class OnDeviceBackendTest {
                     append(ByteArray(3_200), 3_200)
                     close()
                 }
-                ready.dictate(buf) { DictationRequest(DictationMode.STANDARD, "default", null) }
+                ready.dictate(buf) { DictationRequest(DictationMode.STANDARD, null) }
             }
         }
         assertEquals("no_speech_detected", err.code)
@@ -119,7 +119,7 @@ class OnDeviceBackendTest {
     @Test
     fun aPrivateOrReplacedDictationIsNeverStored() = runBlocking {
         val backend = speaking { _, _, _ -> throw AssertionError("stored") }
-        val standard = DictationRequest(DictationMode.STANDARD, "default", null)
+        val standard = DictationRequest(DictationMode.STANDARD, null)
         val private = backend.dictate(recording()) { standard }
         backend.deleteHistory(private.id)
         backend.reportDelivery(private.id, DeliveryOutcome.INSERTED)
@@ -132,7 +132,7 @@ class OnDeviceBackendTest {
     @Test
     fun fullStorageDoesNotLoseTheText() = runBlocking {
         val backend = speaking { _, _, _ -> throw ApiException("storage_failed", "Full") }
-        val result = backend.dictate(recording()) { DictationRequest(DictationMode.STANDARD, "default", null) }
+        val result = backend.dictate(recording()) { DictationRequest(DictationMode.STANDARD, null) }
         assertEquals("Secret.", result.finalText)
         backend.reportDelivery(result.id, DeliveryOutcome.INSERTED)
     }
@@ -140,7 +140,7 @@ class OnDeviceBackendTest {
     @Test
     fun neverPassesOffASpokenRequestAsTheComposedText() = runBlocking {
         val result = speaking { _, _, _ -> }
-            .dictate(recording()) { DictationRequest(DictationMode.AI_COMPOSE, "default", null) }
+            .dictate(recording()) { DictationRequest(DictationMode.AI_COMPOSE, null) }
         assertTrue(result.composeFailed)
     }
 }

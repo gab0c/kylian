@@ -50,4 +50,4 @@ interface TextTarget {
     fun insert(text: String): Boolean
 }
 
-data class DictationSettings(val profile: String, val language: String?)
+data class DictationSettings(val language: String?)

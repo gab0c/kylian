@@ -29,7 +29,7 @@ open class UnreachableException(cause: Exception? = null) : Exception(cause)
 /** The backend does not know the address, most likely because it is older than the feature. */
 class UnsupportedException : UnreachableException()
 
-data class DictationRequest(val mode: DictationMode, val profile: String, val language: String?)
+data class DictationRequest(val mode: DictationMode, val language: String?)
 
 interface DictationBackend {
     /** Recordings given to it never leave the phone. */
@@ -69,8 +69,6 @@ interface HistoryStore {
 class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularyStore, HistoryStore {
 
     override suspend fun health(): Health = decodeResponse { Health.parse(get("/health", HEALTH_TIMEOUT_MS)) }
-
-    suspend fun profiles(): List<Profile> = decodeResponse { Profile.parseList(get("/v1/profiles")) }
 
     override suspend fun history(limit: Int, offset: Int): HistoryPage =
         decodeResponse { HistoryPage.parse(get("/v1/history?limit=$limit&offset=$offset")) }
@@ -161,7 +159,6 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
         }
         val final = request()
         field("mode", final.mode.wire)
-        if (final.mode == DictationMode.STANDARD) field("profile", final.profile)
         final.language?.let { field("language", it) }
         out.write("\r\n--$boundary--\r\n".toByteArray())
     }
