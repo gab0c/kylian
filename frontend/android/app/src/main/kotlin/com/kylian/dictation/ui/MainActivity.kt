@@ -136,6 +136,6 @@ private fun KylianScreens(
         }
     }
     if (offeredServer != null) {
-        ServerDialog(app, offeredServer, onDismiss = onOfferHandled)
+        ServerDialog(app, offeredServer, forCompose = false, onDismiss = onOfferHandled)
     }
 }

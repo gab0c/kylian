@@ -86,6 +86,7 @@ class KylianApp : Application() {
             captureDispatcher = Dispatchers.IO,
             capture = MicrophoneCapture(this),
             connect = ::backend,
+            connectWriter = ::api,
             copyToClipboard = ::copyToClipboard,
         )
     }

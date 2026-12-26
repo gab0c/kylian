@@ -47,7 +47,9 @@ interface DictationBackend {
         onPreview: (String) -> Unit = {},
         request: () -> DictationRequest,
     ): DictationResult
-    suspend fun reportDelivery(id: String, outcome: DeliveryOutcome)
+
+    /** [written] is the text a [Writer] made of the transcript, for backends that cannot compose. */
+    suspend fun reportDelivery(id: String, outcome: DeliveryOutcome, written: String? = null)
     suspend fun deleteHistory(id: String)
 }
 
@@ -65,8 +67,14 @@ interface HistoryStore {
     suspend fun regenerate(id: String): HistoryDetail
 }
 
+/** A computer that writes what a spoken request asks for. It is given the text only, never the audio. */
+interface Writer {
+    suspend fun health(): Health
+    suspend fun compose(request: String): String
+}
+
 /** Talks to one server for its whole life, so a dictation never moves to a different one halfway. */
-class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularyStore, HistoryStore {
+class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularyStore, HistoryStore, Writer {
 
     override suspend fun health(): Health = decodeResponse { Health.parse(get("/health", HEALTH_TIMEOUT_MS)) }
 
@@ -79,6 +87,11 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
         decodeResponse {
             HistoryDetail.parse(sendJson("POST", "/v1/history/$id/regenerate", JSONObject(), TRANSCRIPTION_TIMEOUT_MS))
         }
+
+    /** The server keeps neither the request nor what it wrote. */
+    override suspend fun compose(request: String): String = decodeResponse {
+        sendJson("POST", "/v1/compose", JSONObject().put("text", request), COMPOSE_TIMEOUT_MS).getString("text")
+    }
 
     override suspend fun vocabulary(): Vocabulary = decodeResponse { Vocabulary.parse(get("/v1/vocabulary")) }
 
@@ -111,7 +124,7 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
         call("DELETE", "/v1/history/$id", DEFAULT_TIMEOUT_MS) { readBody() }
     }
 
-    override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome) {
+    override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome, written: String?) {
         decodeResponse {
             sendJson("PUT", "/v1/history/$id/delivery", JSONObject().put("status", outcome.wire), DEFAULT_TIMEOUT_MS)
         }
@@ -235,6 +248,7 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
         const val HEALTH_TIMEOUT_MS = 5_000
         const val DEFAULT_TIMEOUT_MS = 15_000
         const val TRANSCRIPTION_TIMEOUT_MS = 300_000
+        const val COMPOSE_TIMEOUT_MS = 60_000
         const val READ_BUFFER_BYTES = 32_000
     }
 }

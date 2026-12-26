@@ -26,7 +26,9 @@ import com.kylian.dictation.session.TextTarget
 import com.kylian.dictation.ui.MainActivity
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -60,7 +62,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
                 panel?.render(state, context, preview)
             }
         }
-        scope.launch { dictation.state.collect(::onStateChanged) }
+        scope.launch { dictation.state.collectLatest(::onStateChanged) }
         scope.launch {
             dictation.meter.collect { if (dictation.state.value is DictationState.Listening) panel?.showMeter(it) }
         }
@@ -68,6 +70,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     override fun onDestroy() {
         dictation.stopListening()
+        dictation.acknowledge()
         if (dictation.target === this) dictation.target = null
         app.preferences.keyboardSelected = false
         scope.cancel()
@@ -113,14 +116,17 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         if (onDevice) app.modelManager.refreshInstalled()
         val cpuSupported = !onDevice || NativeParakeet.isCpuSupported()
         val ready = app.isReadyToDictate
+        // On this phone, a saved address is enough to offer AI Compose. The computer is not contacted
+        // before the user picks it, because plain dictation must not depend on a network.
+        val composeOnDevice = app.preferences.settings.value.serverUrl != null
         panelContext.update {
             it.copy(
                 onDevice = onDevice,
                 ready = ready,
                 cpuSupported = cpuSupported,
                 serverReachable = if (onDevice) true else it.serverReachable,
-                composeAvailable = if (onDevice) false else it.composeAvailable,
-                mode = if (onDevice) DictationMode.STANDARD else it.mode,
+                composeAvailable = if (onDevice) composeOnDevice else it.composeAvailable && !it.onDevice,
+                mode = if (onDevice && !composeOnDevice) DictationMode.STANDARD else it.mode,
             )
         }
         if (onDevice && ready) {
@@ -138,8 +144,9 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         super.onWindowHidden()
         dictation.stopListening()
         // Never stay behind as the everyday keyboard once the user has moved on. A dictation that is
-        // still being transcribed leaves when it is delivered.
-        if (dictation.state.value !is DictationState.Transcribing) leaveKeyboard()
+        // still being transcribed or written leaves when it is delivered.
+        val state = dictation.state.value
+        if (state !is DictationState.Transcribing && state !is DictationState.Composing) leaveKeyboard()
     }
 
     private fun startDictation() {
@@ -171,11 +178,13 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         }
     }
 
-    private fun onStateChanged(state: DictationState) {
+    /** Starts over with every new state, so anything the user does cuts a notice short. */
+    private suspend fun onStateChanged(state: DictationState) {
         when (state) {
             is DictationState.Delivered -> {
-                if (state.delivery == Delivery.COPIED) {
-                    Toast.makeText(app, R.string.panel_copied, Toast.LENGTH_SHORT).show()
+                if (state.composeProblem != null || state.delivery == Delivery.COPIED) {
+                    // The panel says it, because Android drops the toasts of an app that may not notify.
+                    if (isInputViewShown) delay(NOTICE_MS) else toast(state)
                 }
                 dictation.acknowledge()
                 leaveKeyboard()
@@ -184,6 +193,9 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
             else -> Unit
         }
     }
+
+    private fun toast(state: DictationState.Delivered) =
+        Toast.makeText(app, state.message(resources), Toast.LENGTH_LONG).show()
 
     private fun leaveKeyboard(): Boolean = switchToPreviousInputMethod()
 
@@ -209,6 +221,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         when (val state = dictation.state.value) {
             is DictationState.Listening -> dictation.finish()
             is DictationState.Transcribing -> dictation.retry()
+            is DictationState.Composing -> dictation.useSpokenWords()
             is DictationState.Failed -> when {
                 state.failure == Failure.ModelMissing && !panelContext.value.ready -> onOpenApp()
                 state.failure == Failure.MicrophonePermission &&
@@ -261,5 +274,6 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     private companion object {
         const val READ_BACK_LENGTH = 100
+        const val NOTICE_MS = 2_500L
     }
 }

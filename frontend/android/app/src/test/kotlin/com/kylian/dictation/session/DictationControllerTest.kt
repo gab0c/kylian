@@ -8,6 +8,8 @@ import com.kylian.dictation.api.DictationRequest
 import com.kylian.dictation.api.DictationResult
 import com.kylian.dictation.api.Health
 import com.kylian.dictation.api.UnreachableException
+import com.kylian.dictation.api.UnsupportedException
+import com.kylian.dictation.api.Writer
 import com.kylian.dictation.audio.AudioCapture
 import com.kylian.dictation.audio.AudioFormat
 import com.kylian.dictation.audio.CaptureControl
@@ -18,12 +20,14 @@ import com.kylian.dictation.local.ModelNotReadyException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,6 +47,7 @@ class DictationControllerTest {
         val answers = ArrayDeque<suspend () -> DictationResult>()
         val requests = mutableListOf<DictationRequest>()
         val delivered = mutableListOf<Pair<String, DeliveryOutcome>>()
+        val written = mutableListOf<String?>()
         val deleted = mutableListOf<String>()
         var attempts = 0
         var cancelled = 0
@@ -68,8 +73,34 @@ class DictationControllerTest {
                 throw error
             }
         }
-        override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome) { delivered += id to outcome }
+        override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome, written: String?) {
+            delivered += id to outcome
+            this.written += written
+        }
         override suspend fun deleteHistory(id: String) { deleted += id }
+    }
+
+    private class FakeWriter : Writer {
+        var health: suspend () -> Health = { Health(mapOf("ollama" to "ready")) }
+        var answer: suspend () -> String = { throw AssertionError("nothing to write") }
+        val requests = mutableListOf<String>()
+        var checks = 0
+        var cancelled = 0
+
+        override suspend fun health(): Health {
+            checks++
+            return health.invoke()
+        }
+
+        override suspend fun compose(request: String): String {
+            requests += request
+            try {
+                return answer()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                cancelled++
+                throw error
+            }
+        }
     }
 
     /** Hands over [spokenMs] of audio at once, then waits for the controller to stop it. */
@@ -94,14 +125,22 @@ class DictationControllerTest {
     private inner class Fixture(scope: TestScope) {
         val backend = FakeBackend()
         var connected = backend
+        val writer = FakeWriter()
         val capture = FakeCapture()
         val clipboard = mutableListOf<String>()
         val target = FakeTarget(Any())
-        val controller = DictationController(scope.backgroundScope, Dispatchers.IO, capture, { connected }, clipboard::add)
-            .also { it.target = target }
+        val controller =
+            DictationController(scope.backgroundScope, Dispatchers.IO, capture, { connected }, { writer }, clipboard::add)
+                .also { it.target = target }
         val state get() = controller.state.value
 
         fun listen(mode: DictationMode = DictationMode.STANDARD) = controller.start(mode, settings)
+
+        /** From here on this phone transcribes, and hears [SPOKEN]. */
+        fun usePhone() = FakeBackend(onThisPhone = true).also { phone ->
+            phone.answers += { result(SPOKEN) }
+            connected = phone
+        }
     }
 
     private fun dictationTest(body: suspend TestScope.(Fixture) -> Unit) = runTest { body(Fixture(this)) }
@@ -353,6 +392,215 @@ class DictationControllerTest {
         assertTrue(f.target.inserted.isEmpty() && f.clipboard.isEmpty())
     }
 
+    /** Dictates [SPOKEN] on the phone for AI Compose, up to the moment the computer starts writing. */
+    private fun TestScope.composeOnPhone(f: Fixture): FakeBackend {
+        val phone = f.usePhone()
+        f.listen(DictationMode.AI_COMPOSE)
+        untilLive(f)
+        f.controller.finish()
+        eventually("writing") { f.writer.requests.isNotEmpty() }
+        return phone
+    }
+
+    @Test
+    fun theComputerWritesWhatThisPhoneHeard() = dictationTest { f ->
+        val answer = CompletableDeferred<String>()
+        f.writer.answer = { answer.await() }
+        val phone = composeOnPhone(f)
+        assertEquals(DictationState.Composing(), f.state)
+        assertEquals("The computer gets the request once", listOf(SPOKEN), f.writer.requests)
+        f.listen()
+        assertEquals("Nothing else starts meanwhile", DictationState.Composing(), f.state)
+
+        answer.complete("  Hey Sam, running late!\n")
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) && phone.written.isNotEmpty() }
+        assertEquals(listOf("Hey Sam, running late!"), f.target.inserted)
+        assertEquals(listOf("job" to DeliveryOutcome.INSERTED), phone.delivered)
+        assertEquals(listOf<String?>("Hey Sam, running late!"), phone.written)
+        assertEquals("The recording stays on the phone", 0, f.backend.attempts)
+    }
+
+    @Test
+    fun plainDictationOnThisPhoneNeverContactsTheComputer() = dictationTest { f ->
+        val phone = f.usePhone()
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) && phone.written.isNotEmpty() }
+        assertEquals(listOf(SPOKEN), f.target.inserted)
+        assertEquals(listOf<String?>(null), phone.written)
+        assertEquals(0, f.writer.checks)
+        assertTrue(f.writer.requests.isEmpty())
+    }
+
+    @Test
+    fun changingBackToDictationDoesNotWaitForTheComputer() = dictationTest { f ->
+        f.usePhone()
+        f.writer.health = { awaitCancellation() }
+        f.listen(DictationMode.AI_COMPOSE)
+        untilLive(f)
+        f.controller.changeMode(DictationMode.STANDARD)
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf(SPOKEN), f.target.inserted)
+        assertTrue(f.writer.requests.isEmpty())
+    }
+
+    @Test
+    fun saysWhileTheUserIsTalkingThatTheComputerCannotWrite() = dictationTest { f ->
+        val phone = f.usePhone()
+        f.writer.health = { Health(mapOf("ollama" to "disabled")) }
+        f.listen()
+        untilLive(f)
+        assertEquals(0, f.writer.checks)
+        f.controller.changeMode(DictationMode.AI_COMPOSE)
+        eventually("notice") { (f.state as? DictationState.Listening)?.composeProblem == ComposeProblem.NO_MODEL }
+        f.controller.changeMode(DictationMode.STANDARD)
+        f.controller.changeMode(DictationMode.AI_COMPOSE)
+        f.controller.finish()
+        eventually("delivery") { f.state is DictationState.Delivered && phone.written.isNotEmpty() }
+        assertEquals(DictationState.Delivered(Delivery.INSERTED, ComposeProblem.NO_MODEL), f.state)
+        assertEquals(listOf(SPOKEN), f.target.inserted)
+        assertEquals("History has nothing written to show", listOf<String?>(null), phone.written)
+        assertTrue("Nothing is sent to a computer that cannot write", f.writer.requests.isEmpty())
+        assertEquals(1, f.writer.checks)
+    }
+
+    @Test
+    fun usesTheSpokenWordsWheneverTheComputerFails() {
+        val failures: List<Pair<ComposeProblem, suspend () -> String>> = listOf(
+            ComposeProblem.UNREACHABLE to { throw UnreachableException() },
+            ComposeProblem.OUTDATED to { throw UnsupportedException() },
+            ComposeProblem.NO_MODEL to { throw ApiException("ai_engine_disabled", "Off") },
+            ComposeProblem.NO_MODEL to { throw ApiException("rewrite_model_unavailable", "Not installed") },
+            ComposeProblem.TOO_SLOW to { throw ApiException("rewrite_timeout", "Timed out") },
+            ComposeProblem.FAILED to { throw ApiException("rewrite_failed", "Failed") },
+            ComposeProblem.FAILED to { " \n" },
+        )
+        for ((problem, answer) in failures) {
+            dictationTest { f ->
+                f.writer.answer = answer
+                composeOnPhone(f)
+                eventually("delivery after $problem") { f.state is DictationState.Delivered }
+                assertEquals(DictationState.Delivered(Delivery.INSERTED, problem), f.state)
+                assertEquals(listOf(SPOKEN), f.target.inserted)
+            }
+        }
+    }
+
+    @Test
+    fun theUserCanStopWaitingAndUseTheirOwnWords() = dictationTest { f ->
+        f.writer.answer = { awaitCancellation() }
+        val phone = composeOnPhone(f)
+        // A second tap on the check mark right after the first one is not a decision.
+        f.controller.useSpokenWords()
+        runCurrent()
+        assertEquals(DictationState.Composing(), f.state)
+        eventually("offer") { f.state == DictationState.Composing(slow = true) }
+        assertTrue(f.target.inserted.isEmpty())
+
+        // An explicit tap goes to the field the user is in now, like trying again does.
+        f.target.focus = Any()
+        f.controller.useSpokenWords()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) && phone.written.isNotEmpty() }
+        assertEquals(listOf(SPOKEN), f.target.inserted)
+        assertEquals(listOf<String?>(null), phone.written)
+        eventually("the computer is left alone") { f.writer.cancelled == 1 }
+    }
+
+    @Test
+    fun aComputerThatNeverAnswersCannotHoldTheWords() = dictationTest { f ->
+        // Closing a connection can block too, so not even that may be waited for.
+        f.writer.answer = { withContext(NonCancellable) { awaitCancellation() } }
+        composeOnPhone(f)
+        advanceTimeBy(DictationController.COMPOSE_LIMIT_MS - 1_000)
+        assertEquals(DictationState.Composing(slow = true), f.state)
+        advanceTimeBy(2_000)
+        assertEquals(DictationState.Delivered(Delivery.INSERTED, ComposeProblem.TOO_SLOW), f.state)
+        assertEquals(listOf(SPOKEN), f.target.inserted)
+    }
+
+    @Test
+    fun cancellingWhileTheComputerWritesTypesNothing() = dictationTest { f ->
+        val answer = CompletableDeferred<String>()
+        f.writer.answer = { answer.await() }
+        val phone = composeOnPhone(f)
+        // The answer arrives at the very moment the user cancels.
+        answer.complete("Too late.")
+        f.controller.cancel()
+        advanceTimeBy(DictationController.COMPOSE_LIMIT_MS * 2)
+        assertEquals(DictationState.Idle, f.state)
+        assertTrue(f.target.inserted.isEmpty() && f.clipboard.isEmpty())
+        assertTrue("A cancelled request is not stored", phone.delivered.isEmpty())
+    }
+
+    @Test
+    fun cancellingStopsTheComputer() = dictationTest { f ->
+        f.writer.answer = { awaitCancellation() }
+        composeOnPhone(f)
+        f.controller.cancel()
+        eventually("request dropped") { f.writer.cancelled == 1 }
+        assertEquals(DictationState.Idle, f.state)
+    }
+
+    @Test
+    fun writtenTextNeverFollowsTheUserToAnotherField() = dictationTest { f ->
+        val answer = CompletableDeferred<String>()
+        f.writer.answer = { answer.await() }
+        composeOnPhone(f)
+        // Whatever gets the focus next, such as a password field.
+        f.target.focus = Any()
+        f.controller.stopListening()
+        answer.complete("For the first field.")
+        eventually("clipboard fallback") { f.state == DictationState.Delivered(Delivery.COPIED) }
+        assertTrue(f.target.inserted.isEmpty())
+        assertEquals(listOf("For the first field."), f.clipboard)
+    }
+
+    @Test
+    fun aRequestFromAPrivateFieldIsNotStored() = dictationTest { f ->
+        f.writer.answer = { "Written." }
+        f.target.keepsHistory = false
+        val phone = composeOnPhone(f)
+        eventually("history dropped") { phone.deleted == listOf("job") }
+        assertEquals(listOf("Written."), f.target.inserted)
+        assertTrue(phone.delivered.isEmpty())
+    }
+
+    @Test
+    fun tryingAgainAsksTheComputerAgain() = dictationTest { f ->
+        val phone = f.usePhone()
+        phone.answers.addFirst { throw ModelNotReadyException() }
+        f.writer.health = { throw UnreachableException() }
+        f.writer.answer = { "Written." }
+        f.listen(DictationMode.AI_COMPOSE)
+        untilLive(f)
+        f.controller.finish()
+        eventually("model missing") { f.state == DictationState.Failed(Failure.ModelMissing, canRetry = true) }
+        f.writer.health = { Health(mapOf("ollama" to "ready")) }
+        f.controller.retry()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf("Written."), f.target.inserted)
+        assertEquals(2, f.writer.checks)
+    }
+
+    @Test
+    fun aRequestResentToThisPhoneIsStillWrittenByTheComputer() = dictationTest { f ->
+        val connection = CompletableDeferred<DictationResult>()
+        f.backend.answers += { connection.await() }
+        f.writer.answer = { "Written." }
+        f.listen(DictationMode.AI_COMPOSE)
+        untilLive(f)
+        assertEquals("The computer does everything in its own mode", 0, f.writer.checks)
+        f.controller.finish()
+        eventually("upload") { f.backend.requests.isNotEmpty() }
+        f.usePhone()
+        connection.completeExceptionally(UnreachableException())
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf(SPOKEN), f.writer.requests)
+        assertEquals(listOf("Written."), f.target.inserted)
+    }
+
     @Test
     fun leavesNoHistoryForFieldsThatAskNotToBeRemembered() = dictationTest { f ->
         f.backend.answers += { result("Secret.") }
@@ -427,5 +675,9 @@ class DictationControllerTest {
         eventually("engine failure") {
             f.state == DictationState.Failed(Failure.Engine("Couldn’t load the speech model"), canRetry = true)
         }
+    }
+
+    private companion object {
+        const val SPOKEN = "Tell Sam I'm running late."
     }
 }

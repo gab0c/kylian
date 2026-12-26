@@ -2,7 +2,7 @@
 
 A voice keyboard for Android 14 and later, built for Android 17. Tap the keyboard switch button, speak, tap the check mark, and the text appears in whatever app you are using. Your normal keyboard comes back by itself.
 
-By default, speech recognition runs **on the phone** using NVIDIA Parakeet (quantized Q4_K via `whisper.cpp`'s GGML runtime). After a one-time model download (~416 MB), dictation works completely offline — speech never leaves the phone. You can also switch to a Kylian backend on your computer for shared history/dictionary, AI Compose, or lower-memory phones.
+By default, speech recognition runs **on the phone** using NVIDIA Parakeet (quantized Q4_K via `whisper.cpp`'s GGML runtime). After a one-time model download (~416 MB), dictation works completely offline — speech never leaves the phone. With [AI Compose](#ai-compose-optional) you say what you want written, and your computer writes it from the text. You can also switch to a Kylian backend on your computer for everything, for shared history/dictionary or lower-memory phones.
 
 ## Why a keyboard
 
@@ -13,7 +13,7 @@ An input method can type into any app by design, so the microphone is the only p
 | Permission | When |
 | --- | --- |
 | Microphone | Always. Kylian records only while its panel is on screen. |
-| Internet | Only for the one-time speech model download, or when using a Kylian backend on your computer. |
+| Internet | Only for the one-time speech model download, for AI Compose, or when using a Kylian backend on your computer. |
 | Local network | Only if you use a computer backend on a home or office network, such as `192.168.x.x`. Tailscale addresses do not need it. |
 
 ## Set up
@@ -27,9 +27,17 @@ An input method can type into any app by design, so the microphone is the only p
 
 The AOSP keyboard, which GrapheneOS ships, opens Kylian from its own microphone key. Gboard's microphone key always uses Google's voice typing.
 
+### AI Compose (optional)
+
+AI Compose writes what you ask for, such as "tell Sam I'm running late". The phone still does the listening, and a language model on your computer does the writing.
+
+1. On the computer, run a Kylian backend that has `POST /v1/compose`, [start Ollama and set `[rewrite].enabled`](../../README.md#one-time-local-setup), and publish the backend as in step 1 [below](#your-computer-optional). Use a model such as `llama3.2:3b` or larger: the 1B models we tried ignored the request.
+2. In Kylian on the phone, tap **Connect** next to **AI Compose** and enter the address. You stay in the **On this phone** mode.
+3. In the keyboard, tap **AI Compose** before or while you talk. Without an address, that button is not there.
+
 ### Your computer (optional)
 
-Switch the mode selector at the top of Kylian to **Your computer** to dictate through a remote Kylian backend (for shared history/dictionary or AI Compose):
+Switch the mode selector at the top of Kylian to **Your computer** to dictate through a remote Kylian backend (for shared history/dictionary):
 
 1. Keep the backend on `127.0.0.1` and publish it to your own [Tailscale](https://tailscale.com) tailnet over HTTPS:
 
@@ -50,7 +58,9 @@ Switch the mode selector at the top of Kylian to **Your computer** to dictate th
 - **Closing the panel stops the microphone.** Less than a second of audio is dropped. Anything longer is transcribed and copied to the clipboard if the field is gone.
 - **Password fields** never record. For fields that ask keyboards not to learn, such as private browser tabs, Kylian keeps no history: in on-device mode nothing is stored in the first place, and in computer mode the entry is removed from the backend after delivery.
 - **Dictionary.** Names and words you want spelled your way. Stored locally in SQLite in on-device mode (applied as phonetic/spelling post-correction to Parakeet output) or on the backend in computer mode. Paste a list to add one per line, or select a word in any app and choose “Add to Kylian dictionary”.
-- **AI Compose** appears in computer mode when the backend reports that Ollama is ready. You can switch to it while you are already talking.
+- **AI Compose on this phone** sends your computer the text of the request, never the audio, and the backend stores neither the request nor the answer. The keyboard contacts the computer only after you pick AI Compose, so plain dictation stays offline and just as fast. History on the phone keeps both what you said and what was written.
+- **If the computer cannot write**, Kylian types your words as you said them and tells you why. It checks while you are still talking, so you usually know before you are done. After 4 seconds of writing, the check mark lets you use your own words instead of waiting. After a minute Kylian does that by itself.
+- **AI Compose on your computer** appears in computer mode when the backend reports that Ollama is ready.
 
 ## Develop
 

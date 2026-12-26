@@ -138,9 +138,15 @@ class OnDeviceBackendTest {
     }
 
     @Test
-    fun neverPassesOffASpokenRequestAsTheComposedText() = runBlocking {
-        val result = speaking { _, _, _ -> }
-            .dictate(recording()) { DictationRequest(DictationMode.AI_COMPOSE, null) }
-        assertTrue(result.composeFailed)
+    fun historyKeepsWhatWasSaidNextToWhatTheComputerWrote() = runBlocking {
+        val saved = mutableListOf<Triple<String, String, DeliveryOutcome>>()
+        val backend = speaking { raw, final, outcome -> saved += Triple(raw, final, outcome) }
+        val result = backend.dictate(recording()) { DictationRequest(DictationMode.AI_COMPOSE, null) }
+        assertEquals("The session gets the spoken request to pass on", "Secret.", result.finalText)
+        backend.reportDelivery(result.id, DeliveryOutcome.COPIED_TO_CLIPBOARD, "Dear Sam, it is a secret.")
+        assertEquals(
+            listOf(Triple("Secret.", "Dear Sam, it is a secret.", DeliveryOutcome.COPIED_TO_CLIPBOARD)),
+            saved,
+        )
     }
 }

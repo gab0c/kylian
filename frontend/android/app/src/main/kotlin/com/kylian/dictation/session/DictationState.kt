@@ -5,13 +5,27 @@ import com.kylian.dictation.api.DictationMode
 sealed interface DictationState {
     data object Idle : DictationState
 
-    /** [live] turns true with the first audio, which is when the user can safely start talking. */
-    data class Listening(val mode: DictationMode, val live: Boolean = false) : DictationState
+    /**
+     * [live] turns true with the first audio, which is when the user can safely start talking.
+     * [composeProblem] says, before the user is done, that AI Compose is going to type their words as spoken.
+     */
+    data class Listening(
+        val mode: DictationMode,
+        val live: Boolean = false,
+        val composeProblem: ComposeProblem? = null,
+    ) : DictationState
 
     /** [slow] offers a resend, for connections that died without telling either side. */
     data class Transcribing(val mode: DictationMode, val slow: Boolean = false) : DictationState
 
-    data class Delivered(val delivery: Delivery) : DictationState
+    /**
+     * This phone has the spoken request, and the user's computer is writing. [slow] offers to use the
+     * words as they were spoken instead of waiting longer.
+     */
+    data class Composing(val slow: Boolean = false) : DictationState
+
+    /** [composeProblem] is why the text is what the user said, and not what they asked for. */
+    data class Delivered(val delivery: Delivery, val composeProblem: ComposeProblem? = null) : DictationState
 
     data class Failed(val failure: Failure, val canRetry: Boolean) : DictationState
 }
@@ -20,6 +34,9 @@ sealed interface DictationState {
 data class Meter(val level: Float = 0f, val elapsedMs: Long = 0)
 
 enum class Delivery { INSERTED, COPIED }
+
+/** Why the user's computer did not write a request that was transcribed on this phone. */
+enum class ComposeProblem { UNREACHABLE, OUTDATED, NO_MODEL, TOO_SLOW, FAILED }
 
 sealed interface Failure {
     data object MicrophonePermission : Failure

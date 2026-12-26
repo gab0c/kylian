@@ -3,7 +3,6 @@ package com.kylian.dictation.local
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.DeliveryOutcome
 import com.kylian.dictation.api.DictationBackend
-import com.kylian.dictation.api.DictationMode
 import com.kylian.dictation.api.DictationRequest
 import com.kylian.dictation.api.DictationResult
 import com.kylian.dictation.api.Health
@@ -21,7 +20,8 @@ import java.util.UUID
 
 /**
  * Runs Kylian's dictation pipeline completely on the phone: streams PCM chunks into [LiveTranscriber],
- * corrects spellings with the local dictionary, and persists local history.
+ * corrects spellings with the local dictionary, and persists local history. It cannot compose: for AI
+ * Compose it returns the spoken request, and the session has a computer write the text.
  */
 class OnDeviceBackend(
     private val engine: SpeechDecoder,
@@ -71,18 +71,19 @@ class OnDeviceBackend(
 
         val result = Unsaved(UUID.randomUUID().toString(), rawText, VocabularyCorrector.apply(rawText, terms))
         unsaved = result
-        // Only a computer can compose. A recording made for that can end up here if the user switched
-        // to this phone before trying again, and the spoken request is not the text they want.
-        val composeFailed = request().mode == DictationMode.AI_COMPOSE
-        return DictationResult(id = result.id, finalText = result.finalText, composeFailed = composeFailed)
+        return DictationResult(id = result.id, finalText = result.finalText, composeFailed = false)
     }
 
     /** The user has the text by now, so a full or damaged storage must not turn into an error. */
-    override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome) {
+    override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome, written: String?) {
         val delivered = unsaved?.takeIf { it.id == id } ?: return
         unsaved = null
         try {
-            saveHistory(delivered.rawText, delivered.finalText, outcome)
+            if (written == null) {
+                saveHistory(delivered.rawText, delivered.finalText, outcome)
+            } else {
+                saveHistory(delivered.finalText, written, outcome)
+            }
         } catch (_: ApiException) {
         }
     }

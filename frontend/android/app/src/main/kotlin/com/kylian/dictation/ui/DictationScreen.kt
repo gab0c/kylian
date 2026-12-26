@@ -91,7 +91,9 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
 
     var microphoneAllowed by remember { mutableStateOf(context.isGranted(Manifest.permission.RECORD_AUDIO)) }
     var keyboardEnabled by remember { mutableStateOf(context.isKeyboardEnabled()) }
-    var status by remember { mutableStateOf<ServerStatus>(ServerStatus.Checking) }
+    var status by remember {
+        mutableStateOf<ServerStatus>(if (settings.serverUrl == null) ServerStatus.NotSet else ServerStatus.Checking)
+    }
     var editingServer by rememberSaveable { mutableStateOf(false) }
     var managingModels by rememberSaveable { mutableStateOf(false) }
     var microphoneAsked by rememberSaveable { mutableStateOf(false) }
@@ -104,7 +106,6 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
     LaunchedEffect(resumes, settings.engineMode, settings.serverUrl) {
         microphoneAllowed = context.isGranted(Manifest.permission.RECORD_AUDIO)
         keyboardEnabled = context.isKeyboardEnabled()
-        if (settings.engineMode == EngineMode.ON_DEVICE) return@LaunchedEffect
         if (settings.serverUrl == null) {
             status = ServerStatus.NotSet
             return@LaunchedEffect
@@ -216,6 +217,15 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 headlineContent = { Text(stringResource(R.string.language)) },
                 supportingContent = { Text(stringResource(R.string.language_parakeet_auto)) },
             )
+            if (installedModels.isNotEmpty()) {
+                SetupRow(
+                    title = stringResource(R.string.mode_compose),
+                    detail = status.describeCompose(settings.serverUrl),
+                    done = (status as? ServerStatus.Connected)?.health?.canWrite == true,
+                    action = if (status == ServerStatus.NotSet) stringResource(R.string.server_connect) else null,
+                    onClick = { editingServer = true },
+                )
+            }
         } else {
             LanguageRow(settings.language) { code -> app.preferences.update { it.copy(language = code) } }
         }
@@ -233,7 +243,7 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
     }
 
     if (editingServer) {
-        ServerDialog(app, settings.serverUrl.orEmpty(), onDismiss = { editingServer = false })
+        ServerDialog(app, settings.serverUrl.orEmpty(), forCompose = onDevice, onDismiss = { editingServer = false })
     }
     if (managingModels) {
         ModelDialog(
@@ -460,6 +470,21 @@ private fun ServerStatus.describe(url: String?): String {
 }
 
 @Composable
+private fun ServerStatus.describeCompose(url: String?): String {
+    val host = url?.substringAfter("://").orEmpty()
+    return when (this) {
+        ServerStatus.NotSet -> stringResource(R.string.setup_compose_needed)
+        ServerStatus.Checking -> stringResource(R.string.setup_server_checking, host)
+        ServerStatus.Unreachable -> stringResource(R.string.setup_server_unreachable, host)
+        is ServerStatus.Connected -> if (health.canWrite) {
+            stringResource(R.string.setup_compose_ready, host)
+        } else {
+            stringResource(R.string.setup_compose_no_ai, host)
+        }
+    }
+}
+
+@Composable
 private fun SetupRow(title: String, detail: String, done: Boolean, action: String?, onClick: () -> Unit) {
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
@@ -539,7 +564,7 @@ private fun <T> MenuRow(
 
 /** Checks that an address really is a Kylian backend before saving it. */
 @Composable
-fun ServerDialog(app: KylianApp, initial: String, onDismiss: () -> Unit) {
+fun ServerDialog(app: KylianApp, initial: String, forCompose: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var text by rememberSaveable(initial) { mutableStateOf(initial) }
     var problem by remember { mutableStateOf<Int?>(null) }
@@ -563,8 +588,12 @@ fun ServerDialog(app: KylianApp, initial: String, onDismiss: () -> Unit) {
         }
         try {
             KylianApi(address.url).health()
-            app.preferences.update { it.copy(engineMode = EngineMode.REMOTE, serverUrl = address.url) }
-            app.releaseOnDeviceEngine()
+            if (forCompose) {
+                app.preferences.update { it.copy(serverUrl = address.url) }
+            } else {
+                app.preferences.update { it.copy(engineMode = EngineMode.REMOTE, serverUrl = address.url) }
+                app.releaseOnDeviceEngine()
+            }
             onDismiss()
         } catch (_: UnreachableException) {
             giveUp(R.string.server_unreachable)
@@ -591,7 +620,7 @@ fun ServerDialog(app: KylianApp, initial: String, onDismiss: () -> Unit) {
         title = { Text(stringResource(R.string.server_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.server_explanation))
+                Text(stringResource(if (forCompose) R.string.server_explanation_compose else R.string.server_explanation))
                 OutlinedTextField(
                     value = text,
                     onValueChange = {
