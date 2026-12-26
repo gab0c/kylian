@@ -41,14 +41,15 @@ sealed interface ModelDownloadState {
 }
 
 /**
- * Downloads, SHA-256 verifies, and deletes on-device Parakeet models inside the app's no-backup
- * storage. Partial downloads stay in a `.part` file and resume cleanly if interrupted.
+ * Downloads, SHA-256 verifies, and deletes on-device [models] inside the app's no-backup storage, one
+ * at a time. Partial downloads stay in a `.part` file and resume cleanly if interrupted.
  */
 class ModelManager(
     private val modelsDir: File,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val onBeforeDelete: (ParakeetModel) -> Unit = {},
+    private val models: List<DownloadableModel> = ParakeetModel.entries,
+    private val onBeforeDelete: (DownloadableModel) -> Unit = {},
     private val allowLoopbackHttp: Boolean = false,
     private val availableBytes: (File) -> Long = { dir ->
         dir.mkdirs()
@@ -70,18 +71,18 @@ class ModelManager(
     @Volatile private var activeJob: Job? = null
     @Volatile private var activeModelId: String? = null
 
-    fun fileFor(model: ParakeetModel): File = File(modelsDir, model.fileName)
+    fun fileFor(model: DownloadableModel): File = File(modelsDir, model.fileName)
 
-    fun installedFile(model: ParakeetModel): File? =
+    fun installedFile(model: DownloadableModel): File? =
         fileFor(model).takeIf { it.isFile && it.length() == model.sizeBytes }
 
-    fun isInstalled(model: ParakeetModel): Boolean = installedFile(model) != null
+    fun isInstalled(model: DownloadableModel): Boolean = installedFile(model) != null
 
     fun refreshInstalled() {
         mutableInstalled.value = scanInstalled()
     }
 
-    fun startDownload(model: ParakeetModel) {
+    fun startDownload(model: DownloadableModel) {
         if (isInstalled(model)) {
             refreshInstalled()
             mutableDownload.value = ModelDownloadState.Idle
@@ -122,7 +123,7 @@ class ModelManager(
         }
     }
 
-    fun deleteModel(model: ParakeetModel) {
+    fun deleteModel(model: DownloadableModel) {
         if (activeModelId == model.id) cancelDownload()
         scope.launch(ioDispatcher) {
             fsMutex.withLock {
@@ -134,12 +135,12 @@ class ModelManager(
         }
     }
 
-    private fun partFile(model: ParakeetModel): File = File(modelsDir, "${model.fileName}.part")
+    private fun partFile(model: DownloadableModel): File = File(modelsDir, "${model.fileName}.part")
 
     private fun scanInstalled(): Set<String> =
-        ParakeetModel.entries.filter(::isInstalled).map(ParakeetModel::id).toSet()
+        models.filter(::isInstalled).map(DownloadableModel::id).toSet()
 
-    private suspend fun downloadAndVerify(model: ParakeetModel) {
+    private suspend fun downloadAndVerify(model: DownloadableModel) {
         modelsDir.mkdirs()
         val part = partFile(model)
         var existing = if (part.isFile) part.length() else 0L
@@ -148,7 +149,7 @@ class ModelManager(
             existing = 0L
         }
 
-        val needed = (model.sizeBytes - existing).coerceAtLeast(0L) + SPACE_MARGIN_BYTES
+        val needed = (model.installedBytes - existing).coerceAtLeast(0L) + SPACE_MARGIN_BYTES
         if (availableBytes(modelsDir) < needed) {
             throw DownloadFailedException(DownloadError.NO_SPACE)
         }
@@ -183,7 +184,7 @@ class ModelManager(
     }
 
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
-    private suspend fun streamToPart(model: ParakeetModel, part: File, existing: Long) = coroutineScope {
+    private suspend fun streamToPart(model: DownloadableModel, part: File, existing: Long) = coroutineScope {
         val job = currentCoroutineContext()
         val activeConn = AtomicReference<HttpURLConnection?>(null)
         val closer = launch(ioDispatcher, start = CoroutineStart.ATOMIC) {

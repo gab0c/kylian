@@ -30,7 +30,7 @@ Implemented for Standard Dictation:
 - Transcription on the iPhone itself, inside the keyboard, with no node or connection, and a choice of two speech models.
 - Dictation on the iPhone in several languages, even in one sentence, and a dictionary that learns from your corrections.
 - A full iOS keyboard with keys laid out like Apple's, and AI Compose on the phone or a computer.
-- AI Compose in the Android app. When the phone transcribes, only the text of the request goes to your computer.
+- AI Compose in the Android app, on the phone with a downloaded model, or on your computer.
 - Structured fatal errors and typed cleanup/delivery outcomes.
 - A repository-root development launcher for the backend and macOS app.
 

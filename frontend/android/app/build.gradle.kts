@@ -55,6 +55,7 @@ android {
     }
 
     buildFeatures {
+        aidl = true
         compose = true
     }
 
@@ -87,6 +88,10 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.litertlm) {
+        // Kylian only uses the processor.
+        exclude(group = "com.google.ai.edge.litert", module = "litert-gpu")
+    }
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

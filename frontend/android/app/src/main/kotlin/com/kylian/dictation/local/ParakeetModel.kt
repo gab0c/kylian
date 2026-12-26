@@ -1,17 +1,30 @@
 package com.kylian.dictation.local
 
+/** A model file that [ModelManager] can download. */
+interface DownloadableModel {
+    val id: String
+    val fileName: String
+    val sizeBytes: Long
+    val sha256: String
+    val downloadUrl: String
+
+    /** What the model takes up once it has been used, for models that keep more than their own file. */
+    val installedBytes: Long get() = sizeBytes
+    val sizeMb: Int get() = ((sizeBytes + 500_000L) / 1_000_000L).toInt()
+}
+
 /**
  * Quantized Parakeet GGML models that run locally on the phone. Both cover 25 European languages
  * with automatic language detection and are integrity-checked with SHA-256 on download.
  */
 enum class ParakeetModel(
-    val id: String,
+    override val id: String,
     val displayName: String,
-    val fileName: String,
-    val sizeBytes: Long,
-    val sha256: String,
-    val downloadUrl: String,
-) {
+    override val fileName: String,
+    override val sizeBytes: Long,
+    override val sha256: String,
+    override val downloadUrl: String,
+) : DownloadableModel {
     ULTRA(
         id = "parakeet-ultra-q4_k",
         displayName = "Parakeet Ultra",
@@ -29,8 +42,6 @@ enum class ParakeetModel(
         downloadUrl = "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q4_k.bin",
     ),
     ;
-
-    val sizeMb: Int get() = ((sizeBytes + 500_000L) / 1_000_000L).toInt()
 
     companion object {
         val DEFAULT = ULTRA

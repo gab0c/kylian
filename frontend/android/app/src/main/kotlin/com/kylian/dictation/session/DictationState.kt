@@ -19,7 +19,7 @@ sealed interface DictationState {
     data class Transcribing(val mode: DictationMode, val slow: Boolean = false) : DictationState
 
     /**
-     * This phone has the spoken request, and the user's computer is writing. [slow] offers to use the
+     * This phone has the spoken request, and a language model is writing. [slow] offers to use the
      * words as they were spoken instead of waiting longer.
      */
     data class Composing(val slow: Boolean = false) : DictationState
@@ -35,7 +35,7 @@ data class Meter(val level: Float = 0f, val elapsedMs: Long = 0)
 
 enum class Delivery { INSERTED, COPIED }
 
-/** Why the user's computer did not write a request that was transcribed on this phone. */
+/** Why nothing wrote a request that was transcribed on this phone. */
 enum class ComposeProblem { UNREACHABLE, OUTDATED, NO_MODEL, TOO_SLOW, FAILED }
 
 sealed interface Failure {

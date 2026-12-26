@@ -21,7 +21,7 @@ import java.util.UUID
 /**
  * Runs Kylian's dictation pipeline completely on the phone: streams PCM chunks into [LiveTranscriber],
  * corrects spellings with the local dictionary, and persists local history. It cannot compose: for AI
- * Compose it returns the spoken request, and the session has a computer write the text.
+ * Compose it returns the spoken request, and the session has a language model write the text.
  */
 class OnDeviceBackend(
     private val engine: SpeechDecoder,

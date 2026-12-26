@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
+import android.text.format.Formatter
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kylian.dictation.EngineMode
+import com.kylian.dictation.DownloadJob
 import com.kylian.dictation.KylianApp
 import com.kylian.dictation.R
 import com.kylian.dictation.api.ApiException
@@ -63,9 +65,11 @@ import com.kylian.dictation.api.KylianApi
 import com.kylian.dictation.api.ServerAddress
 import com.kylian.dictation.api.UnreachableException
 import com.kylian.dictation.local.DownloadError
+import com.kylian.dictation.local.DownloadableModel
 import com.kylian.dictation.local.ModelDownloadState
 import com.kylian.dictation.local.NativeParakeet
 import com.kylian.dictation.local.ParakeetModel
+import com.kylian.dictation.local.WriterModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -86,6 +90,7 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
     var resumes by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         app.modelManager.refreshInstalled()
+        app.writerManager.refreshInstalled()
         resumes++
     }
 
@@ -152,8 +157,8 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 installed = modelInstalled,
                 cpuSupported = cpuSupported,
                 download = downloadState,
-                onStartDownload = { app.modelManager.startDownload(selectedModel) },
-                onCancelDownload = { app.modelManager.cancelDownload() },
+                onStartDownload = { DownloadJob.start(app, selectedModel) },
+                onCancelDownload = { DownloadJob.cancel(app, app.modelManager) },
                 onManage = { managingModels = true },
                 onSwitchToComputer = {
                     app.preferences.update { it.copy(engineMode = EngineMode.REMOTE) }
@@ -218,13 +223,7 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 supportingContent = { Text(stringResource(R.string.language_parakeet_auto)) },
             )
             if (installedModels.isNotEmpty()) {
-                SetupRow(
-                    title = stringResource(R.string.mode_compose),
-                    detail = status.describeCompose(settings.serverUrl),
-                    done = (status as? ServerStatus.Connected)?.health?.canWrite == true,
-                    action = if (status == ServerStatus.NotSet) stringResource(R.string.server_connect) else null,
-                    onClick = { editingServer = true },
-                )
+                ComposeRows(app, status, settings.serverUrl, onEditServer = { editingServer = true })
             }
         } else {
             LanguageRow(settings.language) { code -> app.preferences.update { it.copy(language = code) } }
@@ -254,10 +253,10 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
             onDownload = { model ->
                 // The model in use stays selected, so dictation keeps working during the download.
                 if (!modelInstalled) app.preferences.update { it.copy(localModelId = model.id) }
-                app.modelManager.startDownload(model)
+                DownloadJob.start(app, model)
             },
             onDelete = { model -> app.modelManager.deleteModel(model) },
-            onCancelDownload = { app.modelManager.cancelDownload() },
+            onCancelDownload = { DownloadJob.cancel(app, app.modelManager) },
             onDismiss = { managingModels = false },
         )
     }
@@ -292,78 +291,154 @@ private fun ModelSetupRow(
     onManage: () -> Unit,
     onSwitchToComputer: () -> Unit,
 ) {
-    val downloadingThis = download is ModelDownloadState.Downloading && download.modelId == model.id
-    val verifyingThis = download is ModelDownloadState.Verifying && download.modelId == model.id
-    val failedThis = download is ModelDownloadState.Failed && download.modelId == model.id
-
-    val detail = when {
-        !cpuSupported -> stringResource(R.string.setup_model_unsupported)
-        else -> download.describe(model)
-            ?: if (installed) {
+    if (cpuSupported) {
+        DownloadRow(
+            title = stringResource(R.string.setup_model),
+            detail = if (installed) {
                 stringResource(R.string.setup_model_ready, model.displayName, model.sizeMb)
             } else {
                 stringResource(R.string.setup_model_needed, model.sizeMb)
-            }
-    }
-
-    Column {
+            },
+            model = model,
+            installed = installed,
+            download = download,
+            onStart = onStartDownload,
+            onCancel = onCancelDownload,
+            onOpen = onManage,
+        )
+    } else {
         ListItem(
-            modifier = Modifier.clickable(enabled = installed && cpuSupported, onClick = onManage),
             headlineContent = { Text(stringResource(R.string.setup_model)) },
             supportingContent = {
+                Text(stringResource(R.string.setup_model_unsupported), color = MaterialTheme.colorScheme.error)
+            },
+            trailingContent = {
+                Button(onClick = onSwitchToComputer) { Text(stringResource(R.string.setup_model_use_computer)) }
+            },
+        )
+    }
+}
+
+/** A model to download. [detail] is for when that is not going on, and [onOpen] for when it is done. */
+@Composable
+private fun DownloadRow(
+    title: String,
+    detail: String,
+    model: DownloadableModel,
+    installed: Boolean,
+    download: ModelDownloadState,
+    onStart: () -> Unit,
+    onCancel: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val downloading = download is ModelDownloadState.Downloading && download.modelId == model.id
+    val verifying = download is ModelDownloadState.Verifying && download.modelId == model.id
+    val failed = download is ModelDownloadState.Failed && download.modelId == model.id
+    Column {
+        ListItem(
+            modifier = Modifier.clickable(enabled = installed, onClick = onOpen),
+            headlineContent = { Text(title) },
+            supportingContent = {
                 Text(
-                    detail,
-                    color = if (failedThis || !cpuSupported) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    download.describe(model) ?: detail,
+                    color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             trailingContent = {
                 when {
-                    !cpuSupported -> Button(onClick = onSwitchToComputer) {
-                        Text(stringResource(R.string.setup_model_use_computer))
-                    }
-                    downloadingThis -> TextButton(onClick = onCancelDownload) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                    verifyingThis -> Unit
+                    downloading -> TextButton(onClick = onCancel) { Text(stringResource(android.R.string.cancel)) }
+                    verifying -> Unit
                     installed -> Icon(
                         painterResource(R.drawable.ic_check),
                         contentDescription = stringResource(R.string.setup_done),
                         tint = MaterialTheme.colorScheme.primary,
                     )
-                    else -> Button(onClick = onStartDownload) {
-                        Text(stringResource(if (failedThis) R.string.history_retry else R.string.model_download))
+                    else -> Button(onClick = onStart) {
+                        Text(stringResource(if (failed) R.string.history_retry else R.string.model_download))
                     }
                 }
             },
         )
-        if (downloadingThis) {
-            val progress = if (download.totalBytes > 0) (download.downloadedBytes.toFloat() / download.totalBytes).coerceIn(0f, 1f) else 0f
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        } else if (verifyingThis) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            )
+        val bar = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+        if (downloading) {
+            val progress = (download.downloadedBytes.toFloat() / download.totalBytes).coerceIn(0f, 1f)
+            LinearProgressIndicator(progress = { progress }, modifier = bar)
+        } else if (verifying) {
+            LinearProgressIndicator(modifier = bar)
         }
+    }
+}
+
+/** AI Compose for requests this phone transcribed: with a model on the phone, or else on a computer. */
+@Composable
+private fun ComposeRows(app: KylianApp, status: ServerStatus, serverUrl: String?, onEditServer: () -> Unit) {
+    val context = LocalContext.current
+    val installed = WriterModel.id in app.writerManager.installedIds.collectAsState().value
+    val download by app.writerManager.downloadState.collectAsState()
+    var deleting by rememberSaveable { mutableStateOf(false) }
+
+    if (app.canRunWriter) {
+        DownloadRow(
+            title = stringResource(R.string.mode_compose),
+            detail = if (installed) {
+                stringResource(R.string.setup_writer_ready, WriterModel.DISPLAY_NAME)
+            } else {
+                stringResource(R.string.setup_writer_needed, Formatter.formatShortFileSize(context, WriterModel.sizeBytes))
+            },
+            model = WriterModel,
+            installed = installed,
+            download = download,
+            onStart = { DownloadJob.start(app, WriterModel) },
+            onCancel = { DownloadJob.cancel(app, app.writerManager) },
+            onOpen = { deleting = true },
+        )
+    }
+    if (!installed) {
+        SetupRow(
+            title = stringResource(if (app.canRunWriter) R.string.setup_compose_computer else R.string.mode_compose),
+            detail = status.describeCompose(serverUrl),
+            done = (status as? ServerStatus.Connected)?.health?.canWrite == true,
+            action = if (status == ServerStatus.NotSet) stringResource(R.string.server_connect) else null,
+            onClick = onEditServer,
+        )
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text(stringResource(R.string.writer_delete_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.writer_delete_detail,
+                        Formatter.formatShortFileSize(context, WriterModel.installedBytes),
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleting = false
+                        app.deleteWriter()
+                    },
+                ) { Text(stringResource(R.string.history_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
     }
 }
 
 /** What a download of [model] is doing, or null when nothing is going on. */
 @Composable
-private fun ModelDownloadState.describe(model: ParakeetModel): String? = when (this) {
+private fun ModelDownloadState.describe(model: DownloadableModel): String? = when (this) {
     is ModelDownloadState.Downloading -> if (modelId != model.id) null else {
         val percent = if (totalBytes > 0) (downloadedBytes * 100 / totalBytes).toInt().coerceIn(0, 100) else 0
         stringResource(R.string.setup_model_downloading, percent, downloadedBytes / 1_000_000L, model.sizeMb)
     }
     is ModelDownloadState.Verifying -> if (modelId != model.id) null else stringResource(R.string.setup_model_verifying)
     is ModelDownloadState.Failed -> if (modelId != model.id) null else when (error) {
-        DownloadError.NO_SPACE -> stringResource(R.string.setup_model_no_space, model.sizeMb)
+        DownloadError.NO_SPACE -> stringResource(R.string.setup_model_no_space, (model.installedBytes / 1_000_000L).toInt())
         DownloadError.VERIFICATION_FAILED -> stringResource(R.string.setup_model_verify_failed)
         DownloadError.NETWORK -> stringResource(R.string.setup_model_failed)
     }

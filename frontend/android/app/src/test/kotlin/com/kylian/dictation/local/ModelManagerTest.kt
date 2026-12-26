@@ -39,6 +39,28 @@ class ModelManagerTest {
         }
     }
 
+    @Test
+    fun leavesRoomForWhatAModelNeedsBesidesItsOwnFile() = runBlocking {
+        val dir = createTempDirectory("kylian-writer-space").toFile()
+        try {
+            val manager = ModelManager(
+                modelsDir = dir,
+                scope = this,
+                models = listOf(WriterModel),
+                availableBytes = { WriterModel.sizeBytes + 100_000_000L },
+                openConnection = { throw AssertionError("Nothing may be downloaded") },
+            )
+            manager.startDownload(WriterModel)
+            eventually { manager.downloadState.value is ModelDownloadState.Failed }
+            assertEquals(
+                ModelDownloadState.Failed(WriterModel.id, DownloadError.NO_SPACE),
+                manager.downloadState.value,
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** A complete download, waiting to be checked. The file takes no space on the disk. */
     private fun downloaded(dir: File) = File(dir, "${ParakeetModel.ULTRA.fileName}.part").also { part ->
         java.io.RandomAccessFile(part, "rw").use { it.setLength(ParakeetModel.ULTRA.sizeBytes) }
@@ -107,7 +129,7 @@ class ModelManagerTest {
     fun deleteModelUnloadsAndRemovesFile() = runBlocking {
         val dir = createTempDirectory("kylian-model-del").toFile()
         try {
-            val unloaded = mutableListOf<ParakeetModel>()
+            val unloaded = mutableListOf<DownloadableModel>()
             val target = File(dir, ParakeetModel.ULTRA.fileName)
             target.writeBytes(byteArrayOf(1, 2, 3))
             val manager = ModelManager(

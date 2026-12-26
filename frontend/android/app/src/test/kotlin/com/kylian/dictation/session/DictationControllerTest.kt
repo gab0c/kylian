@@ -81,15 +81,15 @@ class DictationControllerTest {
     }
 
     private class FakeWriter : Writer {
-        var health: suspend () -> Health = { Health(mapOf("ollama" to "ready")) }
+        var ready: suspend () -> Boolean = { true }
         var answer: suspend () -> String = { throw AssertionError("nothing to write") }
         val requests = mutableListOf<String>()
         var checks = 0
         var cancelled = 0
 
-        override suspend fun health(): Health {
+        override suspend fun canWrite(): Boolean {
             checks++
-            return health.invoke()
+            return ready()
         }
 
         override suspend fun compose(request: String): String {
@@ -436,7 +436,7 @@ class DictationControllerTest {
     @Test
     fun changingBackToDictationDoesNotWaitForTheComputer() = dictationTest { f ->
         f.usePhone()
-        f.writer.health = { awaitCancellation() }
+        f.writer.ready = { awaitCancellation() }
         f.listen(DictationMode.AI_COMPOSE)
         untilLive(f)
         f.controller.changeMode(DictationMode.STANDARD)
@@ -449,7 +449,7 @@ class DictationControllerTest {
     @Test
     fun saysWhileTheUserIsTalkingThatTheComputerCannotWrite() = dictationTest { f ->
         val phone = f.usePhone()
-        f.writer.health = { Health(mapOf("ollama" to "disabled")) }
+        f.writer.ready = { false }
         f.listen()
         untilLive(f)
         assertEquals(0, f.writer.checks)
@@ -571,13 +571,13 @@ class DictationControllerTest {
     fun tryingAgainAsksTheComputerAgain() = dictationTest { f ->
         val phone = f.usePhone()
         phone.answers.addFirst { throw ModelNotReadyException() }
-        f.writer.health = { throw UnreachableException() }
+        f.writer.ready = { throw UnreachableException() }
         f.writer.answer = { "Written." }
         f.listen(DictationMode.AI_COMPOSE)
         untilLive(f)
         f.controller.finish()
         eventually("model missing") { f.state == DictationState.Failed(Failure.ModelMissing, canRetry = true) }
-        f.writer.health = { Health(mapOf("ollama" to "ready")) }
+        f.writer.ready = { true }
         f.controller.retry()
         eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
         assertEquals(listOf("Written."), f.target.inserted)

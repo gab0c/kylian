@@ -69,7 +69,8 @@ interface HistoryStore {
 
 /** A computer that writes what a spoken request asks for. It is given the text only, never the audio. */
 interface Writer {
-    suspend fun health(): Health
+    /** Asked while the user is still talking, so a writer can use that time to get ready. */
+    suspend fun canWrite(): Boolean
     suspend fun compose(request: String): String
 }
 
@@ -87,6 +88,8 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
         decodeResponse {
             HistoryDetail.parse(sendJson("POST", "/v1/history/$id/regenerate", JSONObject(), TRANSCRIPTION_TIMEOUT_MS))
         }
+
+    override suspend fun canWrite(): Boolean = health().canWrite
 
     /** The server keeps neither the request nor what it wrote. */
     override suspend fun compose(request: String): String = decodeResponse {

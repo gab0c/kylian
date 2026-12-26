@@ -41,8 +41,9 @@ import kotlinx.coroutines.withContext
  * Runs one dictation at a time: record, transcribe, deliver. It outlives the keyboard panel, so
  * hiding the keyboard or switching away never loses words that were already spoken.
  *
- * AI Compose has one more step when this phone transcribes: the user's computer gets the text of the
- * request and writes the result. Whatever goes wrong there, the user still gets the words they said.
+ * AI Compose has one more step when this phone transcribes: a [Writer], on this phone or on the user's
+ * computer, gets the text of the request and writes the result. Whatever goes wrong there, the user
+ * still gets the words they said.
  *
  * Every function must be called on [scope]'s thread (the main thread in the app).
  */
@@ -203,13 +204,13 @@ class DictationController(
         mutableState.value = DictationState.Transcribing(current.request.mode)
     }
 
-    /** Asked while the user is still talking, so a computer that cannot write costs no time afterwards. */
+    /** Asked while the user is still talking, so a writer that cannot write costs no time afterwards. */
     private fun checkWriter(current: Session) {
         if (current.request.mode != DictationMode.AI_COMPOSE || !current.backend.onThisPhone) return
         if (current.writerCheck != null) return
         current.writerCheck = scope.async {
             val problem = try {
-                if (current.writer.health().canWrite) null else ComposeProblem.NO_MODEL
+                if (current.writer.canWrite()) null else ComposeProblem.NO_MODEL
             } catch (_: UnreachableException) {
                 ComposeProblem.UNREACHABLE
             } catch (_: ApiException) {
@@ -321,7 +322,7 @@ class DictationController(
         }
     }
 
-    /** Waits for the computer to write [spoken], but not forever, and not longer than the user wants to. */
+    /** Waits for the writer to write [spoken], but not forever, and not longer than the user wants to. */
     @OptIn(ExperimentalCoroutinesApi::class) // For onTimeout.
     private suspend fun compose(current: Session, spoken: String): Composition {
         mutableState.value = DictationState.Composing()

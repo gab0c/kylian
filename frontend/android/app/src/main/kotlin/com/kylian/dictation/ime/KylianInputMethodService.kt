@@ -116,9 +116,9 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         if (onDevice) app.modelManager.refreshInstalled()
         val cpuSupported = !onDevice || NativeParakeet.isCpuSupported()
         val ready = app.isReadyToDictate
-        // On this phone, a saved address is enough to offer AI Compose. The computer is not contacted
-        // before the user picks it, because plain dictation must not depend on a network.
-        val composeOnDevice = app.preferences.settings.value.serverUrl != null
+        // On this phone, a model or a saved address is enough to offer AI Compose. The computer is not
+        // contacted before the user picks it, because plain dictation must not depend on a network.
+        val composeOnDevice = app.canCompose
         panelContext.update {
             it.copy(
                 onDevice = onDevice,

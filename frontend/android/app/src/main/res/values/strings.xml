@@ -41,8 +41,8 @@
     <string name="compose_unreachable">Can’t reach your computer</string>
     <string name="compose_outdated">Kylian on your computer needs an update</string>
     <string name="compose_no_model">Your computer has no AI running</string>
-    <string name="compose_too_slow">Your computer took too long</string>
-    <string name="compose_failed">Your computer couldn’t write that</string>
+    <string name="compose_too_slow">The AI took too long</string>
+    <string name="compose_failed">The AI couldn’t write that</string>
 
     <string name="failure_permission">Kylian needs microphone access. Tap to allow it.</string>
     <string name="failure_microphone">The microphone is busy or unavailable</string>
@@ -65,6 +65,8 @@
     <string name="setup_model">Speech model</string>
     <string name="setup_model_needed">Needed to dictate on this phone. A %1$d MB download, once. Works offline after that.</string>
     <string name="setup_model_downloading">Downloading… %1$d%% (%2$d / %3$d MB)</string>
+    <string name="download_channel">Downloads</string>
+    <string name="download_notification">Downloading a model for Kylian</string>
     <string name="setup_model_verifying">Checking the download…</string>
     <string name="setup_model_ready">Ready · %1$s (%2$d MB, offline)</string>
     <string name="setup_model_failed">Download failed. Check your connection.</string>
@@ -88,7 +90,12 @@
     <string name="setup_server_degraded">Connected, but it can’t transcribe yet. Missing: %1$s</string>
     <string name="setup_server_ready">Connected to %1$s</string>
     <string name="setup_server_ready_compose">Connected to %1$s, with AI Compose</string>
-    <string name="setup_compose_needed">Say what you want written, and your computer writes it. Needs Kylian and Ollama on a computer.</string>
+    <string name="setup_writer_needed">Say what you want written, and this phone writes it. A %1$s download, once. Works offline after that.</string>
+    <string name="setup_writer_ready">Ready · %1$s writes what you ask for, offline</string>
+    <string name="writer_delete_title">Delete the writing model?</string>
+    <string name="writer_delete_detail">This frees %1$s. To use AI Compose on this phone again, download it again.</string>
+    <string name="setup_compose_computer">AI Compose on your computer</string>
+    <string name="setup_compose_needed">Your computer writes what you ask for. Needs Kylian and Ollama there.</string>
     <string name="setup_compose_no_ai">Connected to %1$s, but its AI is off. Turn on Ollama there to use AI Compose.</string>
     <string name="setup_compose_ready">%1$s writes what you ask for. It only gets the text, never the audio.</string>
     <string name="setup_microphone">Microphone</string>
