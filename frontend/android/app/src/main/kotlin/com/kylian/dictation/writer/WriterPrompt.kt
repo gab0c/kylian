@@ -47,9 +47,11 @@ object WriterPrompt {
     private const val END = "<turn|>\n"
 
     /** Everything that comes before a request, in the format that Gemma 4 was trained on. */
-    val INSTRUCTIONS = buildString {
-        append("<|turn>system\n", RULES, END)
-        for ((request, answer) in EXAMPLES) append(USER, request, END, MODEL, answer, END)
+    val INSTRUCTIONS = instructions(RULES, EXAMPLES)
+
+    internal fun instructions(rules: String, examples: List<Pair<String, String>>) = buildString {
+        append("<|turn>system\n", rules, END)
+        for ((request, answer) in examples) append(USER, request, END, MODEL, answer, END)
         append(USER)
     }
 

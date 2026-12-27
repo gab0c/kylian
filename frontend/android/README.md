@@ -27,6 +27,26 @@ An input method can type into any app by design, so the microphone is the only p
 
 The AOSP keyboard, which GrapheneOS ships, opens Kylian from its own microphone key. Gboard's microphone key always uses Google's voice typing.
 
+### Clean dictation and tone
+
+On this phone, Kylian cleans up what you dictate before it types it:
+
+| You say | Kylian types |
+| --- | --- |
+| Um, so I think we should, we should wait. | So I think we should wait. |
+| Let's meet at 2, no, 3. | Let's meet at 3. |
+| I live on Maple Street. Sorry, Maple Avenue. | I live on Maple Avenue. |
+
+Fillers and repeats need nothing extra. Spoken corrections, better punctuation and misheard words need the model that [AI Compose](#ai-compose-optional) downloads. Turn all of it off with **Clean up dictation**.
+
+**Tone** sets how it is written down. It never changes your words:
+
+| Tone | Example |
+| --- | --- |
+| Formal | Hey, are you free tonight? I was thinking we could get dinner, but only if you're not too tired. |
+| Casual | Hey are you free tonight? I was thinking we could get dinner but only if you're not too tired |
+| Very casual | hey are you free tonight? i was thinking we could get dinner but only if you're not too tired |
+
 ### AI Compose (optional)
 
 AI Compose writes what you ask for, such as "tell Sam I'm running late". Tap **AI Compose** in the keyboard before or while you talk. The button is there once something can write:
@@ -57,6 +77,10 @@ Switch the mode selector at the top of Kylian to **Your computer** to dictate th
 ## How it behaves
 
 - **Live streaming transcription.** Audio is captured in 40 ms slices and transcribed while you speak. On-device Parakeet pre-warms as the voice panel opens and transcribes about once a second, so the panel shows your words phrase by phrase and little is left to do when you tap the check mark. The last words on the panel can still change; nothing is typed into the app before you tap the check mark. In computer mode, audio streams over chunked HTTP.
+- **Cleanup never makes things up.** The model only proposes changes. Each one is used only if there is a visible reason for it, such as a filler, a repeat, a spoken correction or a word that sounds the same. Otherwise your own words stay, so a question you dictate is typed and not answered. History keeps both versions.
+- **Cleanup runs while you talk**, sentence by sentence. When you tap the check mark, Kylian only waits for it if your last words sound like they need a change, such as "at 2, no, 3". On a Pixel 6 Pro that takes up to 1.5 seconds, and it never takes more than four: whatever is not finished by then is typed with only the fillers removed.
+- **Plain dictation never waits for the model to load.** That takes about four seconds, and happens when you have not dictated for 15 minutes. If you are done sooner, only fillers and repeats are removed. The same goes for a model that crashed.
+- **Cleanup takes power.** With the model, a dictation costs the processor about three quarters more. In Battery Saver, Kylian only uses the model where something sounds like it needs a change, and not on your last sentence before you are done.
 - **Downloads.** A model download continues when you leave the app, and picks up where it stopped if it is interrupted.
 - **Memory hygiene.** The loaded on-device model uses ~466 MB of native RAM during live dictation and is unloaded automatically after 5 minutes of inactivity or when Android requests a memory trim.
 - **Nothing gets lost.** Recordings stay in memory only and are never written to storage. If a remote connection drops, Kylian resends automatically or keeps the recording until you retry or cancel.
@@ -65,7 +89,7 @@ Switch the mode selector at the top of Kylian to **Your computer** to dictate th
 - **Password fields** never record. For fields that ask keyboards not to learn, such as private browser tabs, Kylian keeps no history: in on-device mode nothing is stored in the first place, and in computer mode the entry is removed from the backend after delivery.
 - **Dictionary.** Names and words you want spelled your way. Stored locally in SQLite in on-device mode (applied as phonetic/spelling post-correction to Parakeet output) or on the backend in computer mode. Paste a list to add one per line, or select a word in any app and choose “Add to Kylian dictionary”.
 - **History.** Tap an entry to copy or delete it, or delete everything at once with “Delete all”. In computer mode that also deletes what your other devices dictated through that computer.
-- **AI Compose on the phone** loads its model when you pick AI Compose, while you talk, and keeps it loaded for the next request. The model runs in a process of its own. Android can end that at any time to get its memory back, and if it fails, the keyboard still has your words. History keeps both what you said and what was written.
+- **The writing model** loads when you start to dictate with cleanup on, or pick AI Compose, and stays loaded for 15 minutes. It uses about 350 MB of its own. The rest is a file that Android can drop at any time. It runs in a process of its own. Android can end that at any time to get its memory back, and if it fails, the keyboard still has your words. History keeps both what you said and what was written.
 - **AI Compose starts early.** The model on the phone starts writing when you pause, and starts over if you go on, so a short text is often done when you tap the check mark. That takes some extra battery, so Kylian waits for the check mark in Battery Saver. A computer never gets a request before you tap it.
 - **AI Compose types while it writes.** The cancel button takes everything back. If you leave the field before the text is finished, the part that was typed stays there and the whole text goes to the clipboard.
 - **AI Compose on your computer** sends the text of the request, never the audio, and the backend stores neither the request nor the answer. The keyboard contacts the computer only after you pick AI Compose, so plain dictation stays offline and just as fast. In computer mode, AI Compose appears when the backend reports that Ollama is ready.
@@ -100,6 +124,7 @@ adb shell am start -d "'kylian://connect?server=http://127.0.0.1:8787'"
 | `api` | Optional remote backend client, store interfaces, models, and safe-address rules |
 | `audio` | Microphone capture and the in-memory PCM buffer |
 | `session` | The dictation state machine, independent of Android |
-| `writer` | AI Compose on the phone: the model's own process, its instructions, and the keyboard's connection to it |
+| `cleanup` | Clean dictation: fillers, the check on every change the model proposes, and the tones |
+| `writer` | The language model on the phone, for AI Compose and cleanup: its own process, its instructions, and the keyboard's connection to it |
 | `ime` | The voice keyboard: panel, text insertion, switching back |
 | `ui` | Setup, model management, preferences, dictionary, and history |

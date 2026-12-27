@@ -10,6 +10,7 @@ import android.os.RemoteException
 import android.os.SystemClock
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.Writer
+import com.kylian.dictation.cleanup.CleanupModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -17,18 +18,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Writes on this phone, by way of [WriterService]. The connection keeps the model loaded, so it ends a
- * while after the last request.
+ * Writes and cleans up on this phone, by way of [WriterService]. The connection keeps the model loaded, so
+ * it ends a while after the last request.
  *
  * Every function must be called on [scope]'s thread (the main thread in the app).
  */
-class PhoneWriter(private val context: Context, private val scope: CoroutineScope) : Writer {
+class PhoneWriter(private val context: Context, private val scope: CoroutineScope) : Writer, CleanupModel {
 
     private inner class Connection : ServiceConnection {
         val service = CompletableDeferred<IWriter>()
 
         /** For the latest request. Completed with the text, or with null when the service did not write. */
         var answer: CompletableDeferred<String?>? = null
+
+        /** Completed when the model can clean up, or with null when it cannot. */
+        var cleanupReady: CompletableDeferred<String?>? = null
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             service.complete(IWriter.Stub.asInterface(binder))
@@ -59,24 +63,48 @@ class PhoneWriter(private val context: Context, private val scope: CoroutineScop
         return true
     }
 
-    override suspend fun compose(request: String, onText: (String) -> Unit): String {
+    override suspend fun prepareCleanup() {
+        val current = connect()
+        try {
+            val service = current.service.await()
+            val ready = current.cleanupReady ?: CompletableDeferred<String?>().also {
+                service.prepareCleanup(callback(it) {})
+                current.cleanupReady = it
+            }
+            if (ready.await() == null) {
+                current.cleanupReady = null
+                throw ApiException("cleanup_failed", "The model on this phone didn't load")
+            }
+        } catch (_: RemoteException) {
+            throw ApiException("cleanup_failed", "The model on this phone stopped")
+        } finally {
+            endWhenIdle()
+        }
+    }
+
+    override suspend fun cleanUp(passage: String) = ask({}) { cleanUp(passage, it) }
+
+    override suspend fun compose(request: String, onText: (String) -> Unit) = ask(onText) { write(request, it) }
+
+    private fun callback(answer: CompletableDeferred<String?>, onText: (String) -> Unit) = object : IWriterCallback.Stub() {
+        override fun onText(text: String) {
+            scope.launch { if (answer.isActive) onText.invoke(text) }
+        }
+
+        override fun onDone(text: String?) {
+            answer.complete(text)
+        }
+    }
+
+    private suspend fun ask(onText: (String) -> Unit, send: IWriter.(IWriterCallback) -> Unit): String {
         idleTimer?.cancel()
         val current = connect()
         val answer = CompletableDeferred<String?>()
-        val callback = object : IWriterCallback.Stub() {
-            override fun onText(text: String) {
-                scope.launch { if (answer.isActive) onText.invoke(text) }
-            }
-
-            override fun onDone(text: String?) {
-                answer.complete(text)
-            }
-        }
         var service: IWriter? = null
         try {
             current.answer = answer
             service = current.service.await()
-            service.write(request, callback)
+            service.send(callback(answer, onText))
             return answer.await() ?: throw ApiException("compose_failed", "The model on this phone wrote nothing")
         } catch (_: RemoteException) {
             throw ApiException("compose_failed", "The model on this phone stopped")
@@ -117,6 +145,7 @@ class PhoneWriter(private val context: Context, private val scope: CoroutineScop
         }
         ended.service.completeExceptionally(ApiException("compose_failed", "The model on this phone stopped"))
         ended.answer?.complete(null)
+        ended.cleanupReady?.complete(null)
         try {
             context.unbindService(ended)
         } catch (_: IllegalArgumentException) {

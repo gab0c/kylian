@@ -12,6 +12,7 @@ import com.kylian.dictation.api.KylianApi
 import com.kylian.dictation.api.VocabularyStore
 import com.kylian.dictation.api.Writer
 import com.kylian.dictation.audio.MicrophoneCapture
+import com.kylian.dictation.cleanup.LiveCleanup
 import com.kylian.dictation.local.LocalDatabase
 import com.kylian.dictation.local.LocalHistoryStore
 import com.kylian.dictation.local.LocalVocabularyStore
@@ -91,6 +92,17 @@ class KylianApp : Application() {
     private val writer: Writer get() = if (writesOnThisPhone) phoneWriter else api
     val canCompose: Boolean get() = writesOnThisPhone || preferences.settings.value.serverUrl != null
 
+    private fun startCleanup(): LiveCleanup {
+        val settings = preferences.settings.value
+        return LiveCleanup(
+            scope = scope,
+            tone = settings.tone,
+            removesFillers = settings.cleanUp,
+            model = if (settings.cleanUp && writesOnThisPhone) phoneWriter else null,
+            vocabulary = localVocabulary::snapshot,
+        )
+    }
+
     suspend fun prepareWriter() {
         if (writesOnThisPhone) phoneWriter.canWrite()
     }
@@ -136,6 +148,7 @@ class KylianApp : Application() {
             capture = MicrophoneCapture(this),
             connect = ::backend,
             connectWriter = ::writer,
+            startCleanup = ::startCleanup,
             copyToClipboard = ::copyToClipboard,
         )
     }

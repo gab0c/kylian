@@ -64,6 +64,7 @@ import com.kylian.dictation.api.Health
 import com.kylian.dictation.api.KylianApi
 import com.kylian.dictation.api.ServerAddress
 import com.kylian.dictation.api.UnreachableException
+import com.kylian.dictation.cleanup.Tone
 import com.kylian.dictation.local.DownloadError
 import com.kylian.dictation.local.DownloadableModel
 import com.kylian.dictation.local.ModelDownloadState
@@ -224,6 +225,7 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
             )
             if (installedModels.isNotEmpty()) {
                 ComposeRows(app, status, settings.serverUrl, onEditServer = { editingServer = true })
+                CleanupRows(app, settings.cleanUp, settings.tone)
             }
         } else {
             LanguageRow(settings.language) { code -> app.preferences.update { it.copy(language = code) } }
@@ -429,6 +431,37 @@ private fun ComposeRows(app: KylianApp, status: ServerStatus, serverUrl: String?
     }
 }
 
+/** What happens to dictation between hearing and typing it. */
+@Composable
+private fun CleanupRows(app: KylianApp, cleanUp: Boolean, tone: Tone) {
+    val installed = WriterModel.id in app.writerManager.installedIds.collectAsState().value
+    val detail = when {
+        !app.canRunWriter -> R.string.clean_up_detail_basic
+        installed -> R.string.clean_up_detail
+        else -> R.string.clean_up_detail_download
+    }
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.clean_up)) },
+        supportingContent = { Text(stringResource(detail)) },
+        trailingContent = {
+            Switch(checked = cleanUp, onCheckedChange = { on -> app.preferences.update { it.copy(cleanUp = on) } })
+        },
+    )
+    MenuRow(
+        title = stringResource(R.string.tone),
+        value = stringResource(toneName(tone)),
+        detail = tone.apply(stringResource(R.string.tone_example)),
+        options = Tone.entries.map { it to stringResource(toneName(it)) },
+        onSelect = { next -> app.preferences.update { it.copy(tone = next) } },
+    )
+}
+
+private fun toneName(tone: Tone): Int = when (tone) {
+    Tone.FORMAL -> R.string.tone_formal
+    Tone.CASUAL -> R.string.tone_casual
+    Tone.VERY_CASUAL -> R.string.tone_very_casual
+}
+
 /** What a download of [model] is doing, or null when nothing is going on. */
 @Composable
 private fun ModelDownloadState.describe(model: DownloadableModel): String? = when (this) {
@@ -615,11 +648,13 @@ private fun <T> MenuRow(
     value: String,
     options: List<Pair<T, String>>,
     onSelect: (T) -> Unit,
+    detail: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     ListItem(
         modifier = Modifier.clickable(enabled = options.isNotEmpty()) { open = true },
         headlineContent = { Text(title) },
+        supportingContent = detail?.let { { Text(it) } },
         trailingContent = {
             Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {

@@ -13,20 +13,6 @@ namespace {
 
 constexpr const char * kStart = "start";
 
-struct Writer {
-    LiteRtLmEngine * engine = nullptr;
-    LiteRtLmSession * session = nullptr;
-
-    ~Writer() {
-        if (session != nullptr) {
-            litert_lm_session_delete(session);
-        }
-        if (engine != nullptr) {
-            litert_lm_engine_delete(engine);
-        }
-    }
-};
-
 /** What the runtime has written, on its own thread, and the caller has not picked up yet. */
 struct Stream {
     std::mutex mutex;
@@ -114,7 +100,7 @@ bool read(LiteRtLmSession * session, JNIEnv * env, jbyteArray utf8) {
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_kylian_dictation_writer_NativeWriter_nativeOpen(
+Java_com_kylian_dictation_writer_NativeModel_nativeOpen(
     JNIEnv * env,
     jobject /* thiz */,
     jstring model_path,
@@ -125,12 +111,9 @@ Java_com_kylian_dictation_writer_NativeWriter_nativeOpen(
     litert_lm_set_min_log_level(kLiteRtLmLogSeverityError);
     const char * model = env->GetStringUTFChars(model_path, nullptr);
     const char * cache = env->GetStringUTFChars(cache_path, nullptr);
-    auto * writer = new Writer();
+    LiteRtLmEngine * engine = nullptr;
     if (model != nullptr && cache != nullptr) {
-        writer->engine = create_engine(model, cache, tokens, threads);
-        if (writer->engine != nullptr) {
-            writer->session = create_session(writer->engine);
-        }
+        engine = create_engine(model, cache, tokens, threads);
     }
     if (model != nullptr) {
         env->ReleaseStringUTFChars(model_path, model);
@@ -138,21 +121,27 @@ Java_com_kylian_dictation_writer_NativeWriter_nativeOpen(
     if (cache != nullptr) {
         env->ReleaseStringUTFChars(cache_path, cache);
     }
-    if (writer->session == nullptr) {
-        delete writer;
-        return 0;
-    }
-    return reinterpret_cast<jlong>(writer);
+    return reinterpret_cast<jlong>(engine);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_kylian_dictation_writer_NativeModel_nativeOpenSession(JNIEnv * /* env */, jobject /* thiz */, jlong handle) {
+    return reinterpret_cast<jlong>(create_session(reinterpret_cast<LiteRtLmEngine *>(handle)));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_kylian_dictation_writer_NativeModel_nativeClose(JNIEnv * /* env */, jobject /* thiz */, jlong handle) {
+    litert_lm_engine_delete(reinterpret_cast<LiteRtLmEngine *>(handle));
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_kylian_dictation_writer_NativeWriter_nativeRead(JNIEnv * env, jobject /* thiz */, jlong handle, jbyteArray text) {
-    return read(reinterpret_cast<Writer *>(handle)->session, env, text);
+    return read(reinterpret_cast<LiteRtLmSession *>(handle), env, text);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_kylian_dictation_writer_NativeWriter_nativeMarkStart(JNIEnv * /* env */, jobject /* thiz */, jlong handle) {
-    return ok(litert_lm_session_save_checkpoint(reinterpret_cast<Writer *>(handle)->session, kStart));
+    return ok(litert_lm_session_save_checkpoint(reinterpret_cast<LiteRtLmSession *>(handle), kStart));
 }
 
 // engine.h says not to use a session again once it was cancelled, because everything after a cancelled
@@ -160,14 +149,14 @@ Java_com_kylian_dictation_writer_NativeWriter_nativeMarkStart(JNIEnv * /* env */
 // SessionAdvanced::RewindToCheckpoint() in LiteRT-LM. Check it again before updating the library.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_kylian_dictation_writer_NativeWriter_nativeBackToStart(JNIEnv * /* env */, jobject /* thiz */, jlong handle) {
-    return ok(litert_lm_session_rewind_to_checkpoint(reinterpret_cast<Writer *>(handle)->session, kStart));
+    return ok(litert_lm_session_rewind_to_checkpoint(reinterpret_cast<LiteRtLmSession *>(handle), kStart));
 }
 
 // Blocks until the text is finished, or until the listener returns false. The listener is called on this
 // thread, with only the bytes that are new.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_kylian_dictation_writer_NativeWriter_nativeWrite(JNIEnv * env, jobject /* thiz */, jlong handle, jobject listener) {
-    auto * session = reinterpret_cast<Writer *>(handle)->session;
+    auto * session = reinterpret_cast<LiteRtLmSession *>(handle);
     jclass type = env->GetObjectClass(listener);
     const jmethodID on_bytes = env->GetMethodID(type, "onBytes", "([B)Z");
     if (on_bytes == nullptr) {
@@ -211,5 +200,5 @@ Java_com_kylian_dictation_writer_NativeWriter_nativeWrite(JNIEnv * env, jobject 
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_kylian_dictation_writer_NativeWriter_nativeClose(JNIEnv * /* env */, jobject /* thiz */, jlong handle) {
-    delete reinterpret_cast<Writer *>(handle);
+    litert_lm_session_delete(reinterpret_cast<LiteRtLmSession *>(handle));
 }

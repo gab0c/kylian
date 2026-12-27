@@ -90,10 +90,10 @@
     <string name="setup_server_degraded">Connected, but it can’t transcribe yet. Missing: %1$s</string>
     <string name="setup_server_ready">Connected to %1$s</string>
     <string name="setup_server_ready_compose">Connected to %1$s, with AI Compose</string>
-    <string name="setup_writer_needed">Say what you want written, and this phone writes it. A %1$s download, once. Works offline after that.</string>
+    <string name="setup_writer_needed">Writes what you ask for, and cleans up your dictation. A %1$s download, once. Works offline after that.</string>
     <string name="setup_writer_ready">Ready · %1$s writes what you ask for, offline</string>
     <string name="writer_delete_title">Delete the writing model?</string>
-    <string name="writer_delete_detail">This frees %1$s. To use AI Compose on this phone again, download it again.</string>
+    <string name="writer_delete_detail">This frees %1$s. AI Compose on this phone needs it, and so does applying corrections like “at 2, no, 3” to your dictation. You can download it again.</string>
     <string name="setup_compose_computer">AI Compose on your computer</string>
     <string name="setup_compose_needed">Your computer writes what you ask for. Needs Kylian and Ollama there.</string>
     <string name="setup_compose_no_ai">Connected to %1$s, but its AI is off. Turn on Ollama there to use AI Compose.</string>
@@ -111,6 +111,15 @@
     <string name="language">Language</string>
     <string name="language_server_default">Set by your computer</string>
     <string name="language_automatic">Detect automatically</string>
+    <string name="clean_up">Clean up dictation</string>
+    <string name="clean_up_detail">Removes “um” and repeats, and applies corrections: “at 2, no, 3” becomes “at 3”. History keeps what you said.</string>
+    <string name="clean_up_detail_download">Removes “um” and repeats. With AI Compose downloaded, it also applies corrections like “at 2, no, 3”.</string>
+    <string name="clean_up_detail_basic">Removes “um” and repeated words</string>
+    <string name="tone">Tone</string>
+    <string name="tone_formal">Formal</string>
+    <string name="tone_casual">Casual</string>
+    <string name="tone_very_casual">Very casual</string>
+    <string name="tone_example">Hey, are you free tonight? I was thinking we could get dinner, but only if you’re not too tired.</string>
     <string name="start_on_switch">Listen right away</string>
     <string name="start_on_switch_detail">Start recording as soon as you switch to Kylian</string>
 

@@ -7,29 +7,65 @@ import java.io.File
 class WriterException(message: String) : Exception(message)
 
 /**
- * The language model in memory, with [instructions] already read. They take seconds, so every request
- * goes back to the point right after them. After an exception, only [close] still works.
+ * The language model in memory. It can serve several [NativeWriter]s, which share its weights.
  *
- * Use it from one thread at a time.
+ * Use it and its writers from one thread at a time. After an exception, only [close] still works.
  */
-class NativeWriter(model: File, cache: File, tokens: Int, threads: Int, instructions: String) : Closeable {
+class NativeModel(file: File, cache: File, tokens: Int, threads: Int) : Closeable {
+    private val writers = mutableListOf<NativeWriter>()
+    private var handle = nativeOpen(file.path, cache.path, tokens, threads)
+
+    init {
+        if (handle == 0L) throw WriterException("Couldn't load the model")
+    }
+
+    /** Reads the [instructions], which takes seconds. Returns null when it is no longer [wanted]. */
+    fun writer(instructions: List<String>, wanted: () -> Boolean): NativeWriter? {
+        val session = nativeOpenSession(handle)
+        if (session == 0L) throw WriterException("Couldn't start the model")
+        val writer = NativeWriter(session).also(writers::add)
+        for (part in instructions) {
+            if (!wanted()) {
+                writers -= writer
+                writer.close()
+                return null
+            }
+            writer.read(part)
+        }
+        writer.markStart()
+        return writer
+    }
+
+    override fun close() {
+        writers.forEach(NativeWriter::close)
+        writers.clear()
+        if (handle != 0L) nativeClose(handle)
+        handle = 0L
+    }
+
+    private external fun nativeOpen(model: String, cache: String, tokens: Int, threads: Int): Long
+    private external fun nativeOpenSession(handle: Long): Long
+    private external fun nativeClose(handle: Long)
+
+    private companion object {
+        init {
+            System.loadLibrary("kylian_writer")
+        }
+    }
+}
+
+/**
+ * The model with its instructions already read. They take seconds, so every request goes back to the point
+ * right after them. Its [NativeModel] closes it.
+ */
+class NativeWriter internal constructor(private var handle: Long) {
     private fun interface Listener {
         /** Returns whether the model should go on. */
         fun onBytes(utf8: ByteArray): Boolean
     }
 
-    private var handle = nativeOpen(model.path, cache.path, tokens, threads)
-
-    init {
-        if (handle == 0L) throw WriterException("Couldn't load the model")
-        try {
-            read(instructions)
-            must(nativeMarkStart(handle), "mark the start")
-        } catch (error: WriterException) {
-            close()
-            throw error
-        }
-    }
+    /** [startOver] goes back to here. */
+    internal fun markStart() = must(nativeMarkStart(handle), "mark the start")
 
     /** Forgets every request and answer, but not the instructions. */
     fun startOver() = must(nativeBackToStart(handle), "start over")
@@ -53,7 +89,7 @@ class NativeWriter(model: File, cache: File, tokens: Int, threads: Int, instruct
         return if (finished) written.toByteArray().decodeToString() else null
     }
 
-    override fun close() {
+    internal fun close() {
         if (handle != 0L) nativeClose(handle)
         handle = 0L
     }
@@ -62,16 +98,9 @@ class NativeWriter(model: File, cache: File, tokens: Int, threads: Int, instruct
         if (!worked) throw WriterException("The model couldn't $what")
     }
 
-    private external fun nativeOpen(model: String, cache: String, tokens: Int, threads: Int): Long
     private external fun nativeRead(handle: Long, utf8: ByteArray): Boolean
     private external fun nativeMarkStart(handle: Long): Boolean
     private external fun nativeBackToStart(handle: Long): Boolean
     private external fun nativeWrite(handle: Long, listener: Listener): Boolean
     private external fun nativeClose(handle: Long)
-
-    private companion object {
-        init {
-            System.loadLibrary("kylian_writer")
-        }
-    }
 }

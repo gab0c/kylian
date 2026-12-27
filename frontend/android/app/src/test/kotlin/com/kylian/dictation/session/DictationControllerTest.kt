@@ -15,6 +15,9 @@ import com.kylian.dictation.audio.AudioFormat
 import com.kylian.dictation.audio.CaptureControl
 import com.kylian.dictation.audio.CaptureListener
 import com.kylian.dictation.audio.PcmBuffer
+import com.kylian.dictation.cleanup.CleanupModel
+import com.kylian.dictation.cleanup.LiveCleanup
+import com.kylian.dictation.cleanup.Tone
 import com.kylian.dictation.local.EngineException
 import com.kylian.dictation.local.ModelNotReadyException
 import kotlinx.coroutines.CompletableDeferred
@@ -114,6 +117,24 @@ class DictationControllerTest {
         }
     }
 
+    private class FakeCleaner(var answer: suspend (String) -> String) : CleanupModel {
+        override val writesAhead = true
+        val passages = mutableListOf<String>()
+        var prepared = 0
+        var cancelled = 0
+
+        override suspend fun prepareCleanup() { prepared++ }
+        override suspend fun cleanUp(passage: String): String {
+            passages += passage
+            try {
+                return answer(passage)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                cancelled++
+                throw error
+            }
+        }
+    }
+
     /** Hands over [spokenMs] of audio at once, then waits for the controller to stop it. */
     private class FakeCapture(var spokenMs: Long = 3_000, var peak: Int = 9_000) : AudioCapture {
         @Volatile var stopped = false
@@ -139,10 +160,14 @@ class DictationControllerTest {
         val writer = FakeWriter()
         val capture = FakeCapture()
         val clipboard = mutableListOf<String>()
+        var cleaner: FakeCleaner? = null
         val target = FakeTarget(Any())
         val controller =
-            DictationController(scope.backgroundScope, Dispatchers.IO, capture, { connected }, { writer }, clipboard::add)
-                .also { it.target = target }
+            DictationController(
+                scope.backgroundScope, Dispatchers.IO, capture, { connected }, { writer },
+                { LiveCleanup(scope.backgroundScope, Tone.FORMAL, removesFillers = cleaner != null, cleaner) { emptyList() } },
+                clipboard::add,
+            ).also { it.target = target }
         val state get() = controller.state.value
 
         fun listen(mode: DictationMode = DictationMode.STANDARD) = controller.start(mode, settings)
@@ -181,6 +206,71 @@ class DictationControllerTest {
         assertEquals(listOf("job" to DeliveryOutcome.INSERTED), f.backend.delivered)
         assertEquals(1, f.backend.attempts)
         assertTrue(f.clipboard.isEmpty())
+    }
+
+    @Test
+    fun cleansUpWhatThisPhoneTranscribed() = dictationTest { f ->
+        val cleaner = FakeCleaner { "Let's meet at three." }.also { f.cleaner = it }
+        val phone = FakeBackend(onThisPhone = true).also { f.connected = it }
+        phone.answers += { result("Let's meet at two. No, three.") }
+        f.listen()
+        untilLive(f)
+        phone.showPreview("Let's meet at two. No, three.", true)
+        runCurrent()
+        assertEquals("Done in the pause", 1, cleaner.passages.size)
+        assertEquals("", f.target.typed)
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) && phone.delivered.isNotEmpty() }
+        assertEquals(listOf("Let's meet at three."), f.target.inserted)
+        assertEquals("History gets both", listOf<String?>("Let's meet at three."), phone.written)
+        assertEquals(1, cleaner.passages.size)
+    }
+
+    @Test
+    fun leavesWhatAComputerTranscribedAlone() = dictationTest { f ->
+        val cleaner = FakeCleaner { "Something else entirely." }.also { f.cleaner = it }
+        f.backend.answers += { result("Um, hello there, Sam.") }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Um, hello there, Sam."), f.target.inserted)
+        assertEquals(0, cleaner.prepared)
+    }
+
+    @Test
+    fun aiComposeTakesOverFromTheCleanup() = dictationTest { f ->
+        val cleaner = FakeCleaner { awaitCancellation() }.also { f.cleaner = it }
+        val phone = f.usePhone()
+        f.writer.answer = { "Hey Sam, I'm running late." }
+        f.listen()
+        untilLive(f)
+        phone.showPreview(SPOKEN, true)
+        runCurrent()
+        f.controller.changeMode(DictationMode.AI_COMPOSE)
+        runCurrent()
+        assertEquals("The model can only do one thing at a time", 1, cleaner.cancelled)
+        f.controller.finish()
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Hey Sam, I'm running late."), f.target.inserted)
+    }
+
+    @Test
+    fun cancellingTakesBackWhatWasCleanedUpSoFar() = dictationTest { f ->
+        val first = "This is the first sentence, and it is long enough to stand on its own."
+        val second = "This is the, this is my second one, which takes the model a lot longer to clean up."
+        val cleaner = FakeCleaner { if (it == second) awaitCancellation() else it }.also { f.cleaner = it }
+        val phone = FakeBackend(onThisPhone = true).also { f.connected = it }
+        phone.answers += { result("$first $second") }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("the first sentence") { f.target.typed == first }
+        f.controller.cancel()
+        runCurrent()
+        assertEquals("", f.target.typed)
+        assertEquals(1, cleaner.cancelled)
+        assertTrue(f.target.inserted.isEmpty())
     }
 
     @Test

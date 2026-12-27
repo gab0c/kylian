@@ -3,6 +3,7 @@ package com.kylian.dictation
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import com.kylian.dictation.cleanup.Tone
 import com.kylian.dictation.local.ParakeetModel
 import com.kylian.dictation.session.DictationSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,8 @@ data class Settings(
     val serverUrl: String?,
     val language: String?,
     val startOnSwitch: Boolean,
+    val cleanUp: Boolean,
+    val tone: Tone,
 ) {
     val localModel: ParakeetModel get() = ParakeetModel.byId(localModelId)
     val dictation get() = DictationSettings(language)
@@ -38,6 +41,8 @@ class Preferences(context: Context) {
             putString(SERVER_URL, next.serverUrl)
             putString(LANGUAGE, next.language)
             putBoolean(START_ON_SWITCH, next.startOnSwitch)
+            putBoolean(CLEAN_UP, next.cleanUp)
+            putString(TONE, next.tone.wire)
         }
         mutableSettings.value = next
     }
@@ -64,6 +69,8 @@ class Preferences(context: Context) {
             serverUrl = serverUrl,
             language = store.getString(LANGUAGE, null),
             startOnSwitch = store.getBoolean(START_ON_SWITCH, true),
+            cleanUp = store.getBoolean(CLEAN_UP, true),
+            tone = store.getString(TONE, null).let { saved -> Tone.entries.find { it.wire == saved } } ?: Tone.FORMAL,
         )
     }
 
@@ -73,6 +80,8 @@ class Preferences(context: Context) {
         const val SERVER_URL = "server_url"
         const val LANGUAGE = "language"
         const val START_ON_SWITCH = "start_on_switch"
+        const val CLEAN_UP = "clean_up"
+        const val TONE = "tone"
         const val KEYBOARD_SELECTED = "keyboard_selected"
     }
 }

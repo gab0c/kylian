@@ -10,6 +10,7 @@ import com.kylian.dictation.api.UnreachableException
 import com.kylian.dictation.api.UnsupportedException
 import com.kylian.dictation.api.Writer
 import com.kylian.dictation.audio.AudioCapture
+import com.kylian.dictation.cleanup.LiveCleanup
 import com.kylian.dictation.local.EngineException
 import com.kylian.dictation.local.ModelNotReadyException
 import com.kylian.dictation.audio.CaptureControl
@@ -44,7 +45,9 @@ import kotlinx.coroutines.withContext
  * Runs one dictation at a time: record, transcribe, deliver. It outlives the keyboard panel, so
  * hiding the keyboard or switching away never loses words that were already spoken.
  *
- * AI Compose has one more step when this phone transcribes: a [Writer], on this phone or on the user's
+ * What this phone transcribes goes through a [LiveCleanup] before it is typed.
+ *
+ * AI Compose has another step when this phone transcribes: a [Writer], on this phone or on the user's
  * computer, gets the text of the request and writes the result. Whatever goes wrong there, the user
  * still gets the words they said.
  *
@@ -56,6 +59,7 @@ class DictationController(
     private val capture: AudioCapture,
     private val connect: () -> DictationBackend,
     private val connectWriter: () -> Writer,
+    private val startCleanup: () -> LiveCleanup,
     private val copyToClipboard: (String) -> Unit,
 ) {
     /** Trying again uses the [backend] chosen by then: the user may have switched to this phone. */
@@ -66,6 +70,9 @@ class DictationController(
     ) {
         /** Finds out what keeps [writer] from writing, or null. Only AI Compose on this phone asks. */
         var writerCheck: Deferred<ComposeProblem?>? = null
+
+        /** Only for plain dictation that this phone transcribes. */
+        var cleanup: LiveCleanup? = null
 
         /** Can be from before the user was done. */
         var writing: Writing? = null
@@ -95,7 +102,7 @@ class DictationController(
         }
     }
 
-    /** What AI Compose delivers: the text that was written, or the spoken words and the [problem]. */
+    /** What is delivered instead of the transcript. From AI Compose, it can be the spoken words and the [problem]. */
     private class Composition(val text: String, val problem: ComposeProblem? = null)
 
     /** One attempt of a [Writer] at a request. */
@@ -131,6 +138,7 @@ class DictationController(
         mutableState.value = DictationState.Listening(mode)
         next.job = scope.launch { recordAndDeliver(next) }
         checkWriter(next)
+        checkCleanup(next)
     }
 
     /** The user moved to another field while the panel is open. */
@@ -146,7 +154,8 @@ class DictationController(
         if (mode != DictationMode.AI_COMPOSE) stopWriting(current)
         mutableState.value = listening.copy(mode = mode)
         checkWriter(current)
-        writeAhead(current, preview.value)
+        checkCleanup(current)
+        workAhead(current, preview.value)
     }
 
     /** Stops recording and sends the text to the field that is focused now. */
@@ -189,6 +198,7 @@ class DictationController(
         if (current == null) return
         fieldOf(current)?.takeBack()
         stopWriting(current)
+        stopCleanup(current)
         current.control = CaptureControl.ABORT
         current.job?.cancel()
         current.writerCheck?.cancel()
@@ -207,10 +217,12 @@ class DictationController(
         current.writerCheck?.cancel()
         current.writerCheck = null
         stopWriting(current)
+        stopCleanup(current)
         current.aimAt(target)
         mutableState.value = DictationState.Transcribing(current.request.mode)
         current.job = scope.launch { transcribeAndDeliver(current) { send(current) } }
         checkWriter(current)
+        checkCleanup(current)
     }
 
     /** Clears a finished dictation. */
@@ -243,20 +255,40 @@ class DictationController(
         }
     }
 
+    /** Started while the user is still talking, so the model has that time to load. */
+    private fun checkCleanup(current: Session) {
+        if (current.request.mode != DictationMode.STANDARD || !current.backend.onThisPhone) {
+            stopCleanup(current)
+        } else if (current.cleanup == null) {
+            current.cleanup = startCleanup()
+        }
+    }
+
+    private fun stopCleanup(current: Session) {
+        current.cleanup?.stop()
+        current.cleanup = null
+    }
+
     private suspend fun send(current: Session) = current.backend.dictate(
         current.audio,
         onPreview = { text, paused ->
             if (session === current) {
                 mutablePreview.value = text
                 current.paused = paused
-                writeAhead(current, text)
+                workAhead(current, text)
             }
         },
     ) { current.request }
 
+    /** Nobody sees any of it before they are done. */
+    private fun workAhead(current: Session, spoken: String) {
+        writeAhead(current, spoken)
+        current.cleanup?.heard(spoken, current.paused)
+    }
+
     /**
      * Most people stop talking a while before they tap Done. Writing starts in that pause, and starts over
-     * if there was more to come. Nobody sees any of it before they are done.
+     * if there was more to come.
      */
     private fun writeAhead(current: Session, spoken: String) {
         if (current.writing?.let { TextJoiner.sameWords(it.spoken, spoken) } == false) stopWriting(current)
@@ -335,6 +367,7 @@ class DictationController(
         // Without a tap, a recording may go from a computer to this phone, but never to another computer.
         connect().let { if (it.onThisPhone) current.backend = it }
         checkWriter(current)
+        checkCleanup(current)
         send(current)
     }
 
@@ -371,7 +404,9 @@ class DictationController(
             if (!current.keepHistory) forget(current, result)
             fail(Failure.ComposeFailed, canRetry = true)
         } else {
-            deliver(current, result)
+            // Typed right away where it is certain, because the last sentence can take a moment.
+            val text = current.cleanup?.finish(result.finalText) { fieldOf(current)?.type(it) }
+            deliver(current, result, text?.let(::Composition))
         }
     }
 
@@ -444,6 +479,7 @@ class DictationController(
             Delivery.COPIED
         }
         stopWriting(current)
+        stopCleanup(current)
         session = null
         mutablePreview.value = ""
         mutableState.value = DictationState.Delivered(delivery, composition?.problem)
@@ -490,6 +526,7 @@ class DictationController(
     private suspend fun fail(failure: Failure, canRetry: Boolean) {
         currentCoroutineContext().ensureActive()
         session?.let(::stopWriting)
+        session?.let(::stopCleanup)
         if (!canRetry) session = null
         mutableState.value = DictationState.Failed(failure, canRetry)
     }
