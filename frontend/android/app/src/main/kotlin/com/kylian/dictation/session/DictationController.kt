@@ -24,15 +24,18 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
@@ -63,6 +66,12 @@ class DictationController(
     ) {
         /** Finds out what keeps [writer] from writing, or null. Only AI Compose on this phone asks. */
         var writerCheck: Deferred<ComposeProblem?>? = null
+
+        /** Can be from before the user was done. */
+        var writing: Writing? = null
+
+        /** Nothing was said since the latest preview. */
+        var paused = false
         val spokenWordsWanted = CompletableDeferred<Unit>()
 
         /** Where the text will go. */
@@ -88,6 +97,12 @@ class DictationController(
 
     /** What AI Compose delivers: the text that was written, or the spoken words and the [problem]. */
     private class Composition(val text: String, val problem: ComposeProblem? = null)
+
+    /** One attempt of a [Writer] at a request. */
+    private class Writing(val spoken: String) {
+        val textSoFar = MutableStateFlow("")
+        lateinit var result: Deferred<Composition>
+    }
 
     private val mutableState = MutableStateFlow<DictationState>(DictationState.Idle)
     private val mutableMeter = MutableStateFlow(Meter())
@@ -128,8 +143,10 @@ class DictationController(
         val listening = state.value as? DictationState.Listening ?: return
         val current = session ?: return
         current.request = current.request.copy(mode = mode)
+        if (mode != DictationMode.AI_COMPOSE) stopWriting(current)
         mutableState.value = listening.copy(mode = mode)
         checkWriter(current)
+        writeAhead(current, preview.value)
     }
 
     /** Stops recording and sends the text to the field that is focused now. */
@@ -170,6 +187,8 @@ class DictationController(
         mutablePreview.value = ""
         mutableState.value = DictationState.Idle
         if (current == null) return
+        fieldOf(current)?.takeBack()
+        stopWriting(current)
         current.control = CaptureControl.ABORT
         current.job?.cancel()
         current.writerCheck?.cancel()
@@ -187,6 +206,7 @@ class DictationController(
         current.writer = connectWriter()
         current.writerCheck?.cancel()
         current.writerCheck = null
+        stopWriting(current)
         current.aimAt(target)
         mutableState.value = DictationState.Transcribing(current.request.mode)
         current.job = scope.launch { transcribeAndDeliver(current) { send(current) } }
@@ -225,8 +245,41 @@ class DictationController(
 
     private suspend fun send(current: Session) = current.backend.dictate(
         current.audio,
-        onPreview = { if (session === current) mutablePreview.value = it },
+        onPreview = { text, paused ->
+            if (session === current) {
+                mutablePreview.value = text
+                current.paused = paused
+                writeAhead(current, text)
+            }
+        },
     ) { current.request }
+
+    /**
+     * Most people stop talking a while before they tap Done. Writing starts in that pause, and starts over
+     * if there was more to come. Nobody sees any of it before they are done.
+     */
+    private fun writeAhead(current: Session, spoken: String) {
+        if (current.writing?.let { TextJoiner.sameWords(it.spoken, spoken) } == false) stopWriting(current)
+        val wanted = current.paused && current.request.mode == DictationMode.AI_COMPOSE && current.backend.onThisPhone
+        if (wanted && current.writing == null && current.writer.writesAhead) startWriting(current, spoken)
+    }
+
+    private fun startWriting(current: Session, spoken: String): Writing {
+        stopWriting(current)
+        return Writing(spoken).also {
+            // Not a child of the dictation: a connection that is slow to close must not hold up the words.
+            it.result = scope.async { write(current, it) }
+            current.writing = it
+        }
+    }
+
+    private fun stopWriting(current: Session) {
+        current.writing?.result?.cancel()
+        current.writing = null
+    }
+
+    /** The field where the text belongs, if it still has the focus. */
+    private fun fieldOf(current: Session) = target?.takeIf { it.focus != null && it.focus === current.focus }
 
     private suspend fun recordAndDeliver(current: Session) = supervisorScope {
         // Uploading alongside the recording means only the transcription is left to wait for.
@@ -322,32 +375,50 @@ class DictationController(
         }
     }
 
-    /** Waits for the writer to write [spoken], but not forever, and not longer than the user wants to. */
-    @OptIn(ExperimentalCoroutinesApi::class) // For onTimeout.
-    private suspend fun compose(current: Session, spoken: String): Composition {
+    /**
+     * Types what the writer makes of [spoken] while it is being written. Waits for it, but not forever, and
+     * not longer than the user wants to.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class) // For mapLatest.
+    private suspend fun compose(current: Session, spoken: String): Composition = coroutineScope {
         mutableState.value = DictationState.Composing()
-        val slowTimer = scope.launch {
-            delay(COMPOSE_SLOW_MS)
-            mutableState.update { if (it is DictationState.Composing) it.copy(slow = true) else it }
+        val writing = current.writing?.takeIf { TextJoiner.sameWords(it.spoken, spoken) && !it.hasFailed() }
+            ?: startWriting(current, spoken)
+        val typing = launch {
+            writing.textSoFar.filter(String::isNotEmpty).collect { text ->
+                mutableState.update { if (it is DictationState.Composing) it.copy(slow = false) else it }
+                fieldOf(current)?.type(text)
+            }
         }
-        // Not a child of this coroutine: a connection that is slow to close must not hold up the words.
-        val writing = scope.async { write(current, spoken) }
+        val slowTimer = launch {
+            delay(COMPOSE_SLOW_MS)
+            if (writing.textSoFar.value.isEmpty()) {
+                mutableState.update { if (it is DictationState.Composing) it.copy(slow = true) else it }
+            }
+        }
+        val stuck = async { writing.textSoFar.mapLatest { delay(COMPOSE_LIMIT_MS) }.first() }
         try {
-            return select {
-                writing.onAwait { it }
+            select {
+                writing.result.onAwait { it }
                 current.spokenWordsWanted.onAwait { Composition(spoken) }
-                onTimeout(COMPOSE_LIMIT_MS) { Composition(spoken, ComposeProblem.TOO_SLOW) }
+                stuck.onAwait { Composition(spoken, ComposeProblem.TOO_SLOW) }
             }
         } finally {
+            typing.cancel()
             slowTimer.cancel()
-            writing.cancel()
+            stuck.cancel()
+            stopWriting(current)
         }
     }
 
-    private suspend fun write(current: Session, spoken: String): Composition {
+    @OptIn(ExperimentalCoroutinesApi::class) // For getCompleted.
+    private fun Writing.hasFailed() = result.isCancelled || (result.isCompleted && result.getCompleted().problem != null)
+
+    private suspend fun write(current: Session, writing: Writing): Composition {
+        val spoken = writing.spoken
         current.writerCheck?.await()?.let { return Composition(spoken, it) }
         val problem = try {
-            val text = current.writer.compose(spoken).trim()
+            val text = current.writer.compose(spoken) { writing.textSoFar.value = it }.trim()
             if (text.isNotEmpty()) return Composition(text)
             ComposeProblem.FAILED
         } catch (_: UnsupportedException) {
@@ -364,15 +435,15 @@ class DictationController(
         return Composition(spoken, problem)
     }
 
-    private fun deliver(current: Session, result: DictationResult, composition: Composition? = null) {
+    private suspend fun deliver(current: Session, result: DictationResult, composition: Composition? = null) {
         val text = composition?.text ?: result.finalText
-        val focused = target?.takeIf { it.focus != null && it.focus === current.focus }
-        val delivery = if (focused?.insert(text) == true) {
+        val delivery = if (fieldOf(current)?.insert(text) == true) {
             Delivery.INSERTED
         } else {
             copyToClipboard(text)
             Delivery.COPIED
         }
+        stopWriting(current)
         session = null
         mutablePreview.value = ""
         mutableState.value = DictationState.Delivered(delivery, composition?.problem)
@@ -418,6 +489,7 @@ class DictationController(
     /** An attempt that was cancelled or replaced must not speak for the one that followed it. */
     private suspend fun fail(failure: Failure, canRetry: Boolean) {
         currentCoroutineContext().ensureActive()
+        session?.let(::stopWriting)
         if (!canRetry) session = null
         mutableState.value = DictationState.Failed(failure, canRetry)
     }
@@ -432,7 +504,7 @@ class DictationController(
         /** Long enough for a quick computer to finish, so the offer only shows when there is a real wait. */
         const val COMPOSE_SLOW_MS = 4_000L
 
-        /** A model that is not loaded yet can take most of a minute to start. */
+        /** Without any new text. A model that is not loaded yet can take most of a minute to start. */
         const val COMPOSE_LIMIT_MS = 60_000L
     }
 }

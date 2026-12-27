@@ -40,7 +40,15 @@ class DictationControllerTest {
     private class FakeTarget(override var focus: Any?, var accepts: Boolean = true) : TextTarget {
         override var keepsHistory = true
         val inserted = mutableListOf<String>()
-        override fun insert(text: String) = accepts.also { if (it) inserted += text }
+
+        /** What is in the field before the text is finished. */
+        var typed = ""
+        override fun type(text: String) { typed = text }
+        override suspend fun insert(text: String) = accepts.also {
+            if (it) inserted += text
+            typed = ""
+        }
+        override fun takeBack() { typed = "" }
     }
 
     private class FakeBackend(override val onThisPhone: Boolean = false) : DictationBackend {
@@ -55,11 +63,11 @@ class DictationControllerTest {
         override suspend fun health() = Health(emptyMap())
         /** Set to answer as soon as the user is done, without the rest of the recording. */
         var answersEarly = false
-        var showPreview: (String) -> Unit = {}
+        var showPreview: (text: String, paused: Boolean) -> Unit = { _, _ -> }
 
         override suspend fun dictate(
             audio: PcmBuffer,
-            onPreview: (String) -> Unit,
+            onPreview: (text: String, paused: Boolean) -> Unit,
             request: () -> DictationRequest,
         ): DictationResult {
             attempts++
@@ -86,14 +94,17 @@ class DictationControllerTest {
         val requests = mutableListOf<String>()
         var checks = 0
         var cancelled = 0
+        override var writesAhead = false
+        var showText: (String) -> Unit = {}
 
         override suspend fun canWrite(): Boolean {
             checks++
             return ready()
         }
 
-        override suspend fun compose(request: String): String {
+        override suspend fun compose(request: String, onText: (String) -> Unit): String {
             requests += request
+            showText = onText
             try {
                 return answer()
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -190,7 +201,7 @@ class DictationControllerTest {
         f.backend.answers += { result("Hello there.") }
         f.listen()
         untilLive(f)
-        f.backend.showPreview("Hello")
+        f.backend.showPreview("Hello", true)
         assertEquals("Hello", f.controller.preview.value)
         f.controller.finish()
         assertEquals("Hello", f.controller.preview.value)
@@ -201,10 +212,10 @@ class DictationControllerTest {
         f.listen()
         untilLive(f)
         val cancelled = f.backend.showPreview
-        cancelled("Never mind")
+        cancelled("Never mind", false)
         f.controller.cancel()
         assertEquals("", f.controller.preview.value)
-        cancelled("Too late")
+        cancelled("Too late", true)
         assertEquals("", f.controller.preview.value)
     }
 
@@ -555,6 +566,132 @@ class DictationControllerTest {
         eventually("clipboard fallback") { f.state == DictationState.Delivered(Delivery.COPIED) }
         assertTrue(f.target.inserted.isEmpty())
         assertEquals(listOf("For the first field."), f.clipboard)
+    }
+
+    /** Starts AI Compose with a writer on this phone, which may start before the user is done. */
+    private fun TestScope.composeAhead(f: Fixture): FakeBackend {
+        f.writer.writesAhead = true
+        val phone = f.usePhone()
+        f.listen(DictationMode.AI_COMPOSE)
+        untilLive(f)
+        return phone
+    }
+
+    @Test
+    fun writesInAPauseSoTheTextIsThereWhenTheUserIsDone() = dictationTest { f ->
+        f.writer.answer = { "Hey Sam!" }
+        val phone = composeAhead(f)
+        phone.showPreview(SPOKEN, true)
+        runCurrent()
+        assertEquals(listOf(SPOKEN), f.writer.requests)
+        f.writer.showText("Hey Sam!")
+        assertEquals(DictationState.Listening(DictationMode.AI_COMPOSE, live = true), f.state)
+        assertEquals("Nothing is typed before the user is done", "", f.target.typed)
+
+        // Parakeet can change its mind about a comma.
+        phone.showPreview(SPOKEN.replace(".", ","), true)
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf("Hey Sam!"), f.target.inserted)
+        assertEquals("It is written once", 1, f.writer.requests.size)
+        assertEquals(0, f.writer.cancelled)
+    }
+
+    @Test
+    fun startsOverWhenThereWasMoreToCome() = dictationTest { f ->
+        f.writer.answer = { awaitCancellation() }
+        val phone = composeAhead(f)
+        phone.showPreview("Tell Sam", true)
+        runCurrent()
+        phone.showPreview("Tell Sam I'm", false)
+        eventually("the first attempt stops") { f.writer.cancelled == 1 }
+        assertEquals(listOf("Tell Sam"), f.writer.requests)
+        f.writer.answer = { "Written." }
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf("Tell Sam", SPOKEN), f.writer.requests)
+        assertEquals(listOf("Written."), f.target.inserted)
+    }
+
+    @Test
+    fun aComputerNeverGetsAnUnfinishedRequest() = dictationTest { f ->
+        val phone = composeAhead(f)
+        f.writer.writesAhead = false
+        phone.showPreview(SPOKEN, true)
+        runCurrent()
+        assertTrue(f.writer.requests.isEmpty())
+        f.controller.cancel()
+    }
+
+    @Test
+    fun plainDictationIsNotWrittenUntilTheUserPicksCompose() = dictationTest { f ->
+        f.writer.writesAhead = true
+        f.writer.answer = { awaitCancellation() }
+        val phone = f.usePhone()
+        f.listen()
+        untilLive(f)
+        phone.showPreview(SPOKEN, true)
+        runCurrent()
+        assertTrue(f.writer.requests.isEmpty())
+        f.controller.changeMode(DictationMode.AI_COMPOSE)
+        runCurrent()
+        assertEquals(listOf(SPOKEN), f.writer.requests)
+        f.controller.changeMode(DictationMode.STANDARD)
+        eventually("writing stops") { f.writer.cancelled == 1 }
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf(SPOKEN), f.target.inserted)
+    }
+
+    @Test
+    fun triesOnceMoreWhenWritingAheadFailed() = dictationTest { f ->
+        f.writer.answer = { throw ApiException("compose_failed", "The model stopped") }
+        val phone = composeAhead(f)
+        phone.showPreview(SPOKEN, true)
+        runCurrent()
+        f.writer.answer = { "Written." }
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf("Written."), f.target.inserted)
+    }
+
+    @Test
+    fun typesTheTextWhileItIsBeingWritten() = dictationTest { f ->
+        val answer = CompletableDeferred<String>()
+        f.writer.answer = { answer.await() }
+        composeOnPhone(f)
+        eventually("offer to stop waiting") { f.state == DictationState.Composing(slow = true) }
+        f.writer.showText("Hey")
+        runCurrent()
+        assertEquals("Hey", f.target.typed)
+        assertEquals("There is nothing to wait for any more", DictationState.Composing(), f.state)
+        f.controller.useSpokenWords()
+        // Longer than a silent writer gets, but it keeps going.
+        repeat(3) {
+            advanceTimeBy(DictationController.COMPOSE_LIMIT_MS - 1_000)
+            f.writer.showText("Hey" + " you".repeat(it + 1))
+        }
+        runCurrent()
+        assertEquals("Hey you you you", f.target.typed)
+        assertEquals(DictationState.Composing(), f.state)
+        answer.complete("Hey you!")
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf("Hey you!"), f.target.inserted)
+    }
+
+    @Test
+    fun cancellingTakesBackWhatWasTyped() = dictationTest { f ->
+        f.writer.answer = { awaitCancellation() }
+        composeOnPhone(f)
+        f.writer.showText("Hey")
+        runCurrent()
+        assertEquals("Hey", f.target.typed)
+        f.controller.cancel()
+        assertEquals("", f.target.typed)
+        eventually("request dropped") { f.writer.cancelled == 1 }
+        f.writer.showText("Hey you")
+        runCurrent()
+        assertEquals("", f.target.typed)
     }
 
     @Test

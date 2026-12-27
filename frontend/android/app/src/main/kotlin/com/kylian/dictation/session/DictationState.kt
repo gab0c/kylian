@@ -20,7 +20,7 @@ sealed interface DictationState {
 
     /**
      * This phone has the spoken request, and a language model is writing. [slow] offers to use the
-     * words as they were spoken instead of waiting longer.
+     * words as they were spoken instead of waiting longer. It ends when the text starts to appear.
      */
     data class Composing(val slow: Boolean = false) : DictationState
 
@@ -64,7 +64,15 @@ interface TextTarget {
 
     /** False for fields that asked keyboards not to remember what is typed. */
     val keepsHistory: Boolean
-    fun insert(text: String): Boolean
+
+    /** Types what is new in a [text] that is still being written, in fields where it can be taken back. */
+    fun type(text: String) = Unit
+
+    /** Completes what [type] started, or replaces it if [text] turned out to be different. */
+    suspend fun insert(text: String): Boolean
+
+    /** Removes what [type] typed. */
+    fun takeBack() = Unit
 }
 
 data class DictationSettings(val language: String?)

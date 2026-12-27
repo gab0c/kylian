@@ -21,7 +21,8 @@ import com.kylian.dictation.local.NativeParakeet
 import com.kylian.dictation.session.Delivery
 import com.kylian.dictation.session.DictationState
 import com.kylian.dictation.session.Failure
-import com.kylian.dictation.session.TextJoiner
+import com.kylian.dictation.session.Field
+import com.kylian.dictation.session.FieldTyper
 import com.kylian.dictation.session.TextTarget
 import com.kylian.dictation.ui.MainActivity
 import kotlinx.coroutines.MainScope
@@ -49,6 +50,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     override var focus: Any? = null
         private set
+    private var typer: FieldTyper? = null
     override var keepsHistory = true
         private set
 
@@ -95,8 +97,12 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        // Even for a restart: that is how browsers report moving to another field on the page.
-        focus = Any()
+        // Even for a restart: that is how browsers report moving to another field on the page. But apps
+        // also restart the field that Kylian is typing in, such as when a Send button appears.
+        if (!restarting || typer?.isInPlace() != true) {
+            focus = Any()
+            typer = null
+        }
         keepsHistory = attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
         dictation.fieldChanged()
         val password = attribute.isPassword()
@@ -107,6 +113,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     override fun onFinishInput() {
         focus = null
+        typer = null
         super.onFinishInput()
     }
 
@@ -199,22 +206,60 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     private fun leaveKeyboard(): Boolean = switchToPreviousInputMethod()
 
-    override fun insert(text: String): Boolean {
-        val connection = currentInputConnection ?: return false
-        if (currentInputEditorInfo.isPassword()) return false
-        val inputType = currentInputEditorInfo.inputType
-        val singleLine = inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
-            inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE == 0
-        val before = connection.getTextBeforeCursor(1, 0)
-        val joined = TextJoiner.join(
-            before,
-            text,
-            connection.getTextAfterCursor(1, 0),
-            multiLine = !singleLine,
-        )
-        if (!connection.commitText(joined, 1)) return false
-        // Reading back also waits until the app has handled the insertion, before the keyboard changes.
-        return TextJoiner.wasInserted(joined, before, connection.getTextBeforeCursor(READ_BACK_LENGTH, 0))
+    override fun type(text: String) {
+        typer()?.type(text)
+    }
+
+    override suspend fun insert(text: String): Boolean {
+        val typer = typer() ?: return false
+        try {
+            // An app that starts the field anew because of this text, such as for a Send button, does not
+            // answer until it is done with that.
+            repeat(RESTART_CHECKS) {
+                if (typer.finish(text)) return true
+                delay(RESTART_CHECK_MS)
+                // The user has moved to another field.
+                if (this.typer !== typer) return false
+            }
+            return typer.finish(text)
+        } finally {
+            if (this.typer === typer) this.typer = null
+        }
+    }
+
+    override fun takeBack() {
+        typer?.takeBack()
+        typer = null
+    }
+
+    private fun typer(): FieldTyper? {
+        if (currentInputConnection == null || currentInputEditorInfo.isPassword()) return null
+        return typer ?: FieldTyper(CurrentField()).also { typer = it }
+    }
+
+    /** Asks for the connection every time, because the app replaces it when it restarts the field. */
+    private inner class CurrentField : Field {
+        override val multiLine: Boolean
+            get() {
+                val inputType = currentInputEditorInfo.inputType
+                return inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT ||
+                    inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
+            }
+        override val hasSelection get() = !currentInputConnection?.getSelectedText(0).isNullOrEmpty()
+
+        override fun before(length: Int): CharSequence? = currentInputConnection?.getTextBeforeCursor(length, 0)
+        override fun after(length: Int): CharSequence? = currentInputConnection?.getTextAfterCursor(length, 0)
+
+        override fun type(text: String, remove: Int): Boolean {
+            val connection = currentInputConnection ?: return false
+            connection.beginBatchEdit()
+            try {
+                return (remove == 0 || connection.deleteSurroundingText(remove, 0)) &&
+                    (text.isEmpty() || connection.commitText(text, 1))
+            } finally {
+                connection.endBatchEdit()
+            }
+        }
     }
 
     override fun onMain() {
@@ -273,7 +318,8 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     }
 
     private companion object {
-        const val READ_BACK_LENGTH = 100
         const val NOTICE_MS = 2_500L
+        const val RESTART_CHECKS = 5
+        const val RESTART_CHECK_MS = 60L
     }
 }

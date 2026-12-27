@@ -6,5 +6,10 @@
     public <init>(byte[], int, int, float);
 }
 
-# LiteRT-LM's native code finds its Kotlin classes and their members by name.
--keep class com.google.ai.edge.litertlm.** { *; }
+# The same for writer_jni.cpp.
+-keep class com.kylian.dictation.writer.NativeWriter {
+    native <methods>;
+}
+-keep class com.kylian.dictation.writer.NativeWriter$Listener {
+    boolean onBytes(byte[]);
+}

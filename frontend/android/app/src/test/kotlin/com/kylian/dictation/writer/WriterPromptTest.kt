@@ -62,6 +62,55 @@ class WriterPromptTest {
     }
 
     @Test
+    fun aLongDictationIsNotARequestThatCameBack() {
+        val dictation = "So this is what I think. " + "It works well and people like it. ".repeat(6).trim()
+        assertNull(WriterPrompt.askingAgain(dictation, dictation, null))
+    }
+
+    @Test
+    fun onlyTypesWhatIsGoingToStay() {
+        val request = "Remind Paul to bring the key, and thank him."
+        fun settled(answer: String) = WriterPrompt.settledPart(answer, request)
+        assertEquals("", settled("Remind"))
+        assertEquals("It may be the request once more", "", settled("Remind Paul to bring the"))
+        assertEquals("Hey Paul, please", settled("Hey Paul, please"))
+        assertEquals("Remind me, Paul, please do", settled("Remind me, Paul, please do"))
+
+        // A blank is removed, so nothing of it may show up.
+        assertEquals("Hi", settled("Hi ["))
+        assertEquals("Hi", settled("Hi [Your Na"))
+        assertEquals("Hi, thanks", settled("Hi [Name], thanks"))
+        assertEquals("Hi,\n\nThanks,", settled("Hi,\n\nThanks,\n[Your Name]"))
+        // A dash or a line break may be all there is.
+        assertEquals("- Milk", settled("- Milk\n- "))
+        assertEquals("Hi,", settled("Hi,\n\n"))
+        assertEquals("Add [WIP", WriterPrompt.settledPart("Add [WIP", "Put [WIP] in front."))
+    }
+
+    @Test
+    fun everyAnswerIsTypedInPiecesThatNeverChange() {
+        for ((request, answer) in WriterPrompt.EXAMPLES + ("Write to my landlord." to "Hi [Name],\n\n- One\n- [Item]\n- Two\n\nThanks,\n[Your Name]")) {
+            val finished = WriterPrompt.withoutBlanks(answer, request)
+            for (length in 0..answer.length) {
+                val settled = WriterPrompt.settledPart(answer.take(length), request)
+                assertTrue("\"$settled\" is not the start of \"$finished\"", finished.startsWith(settled))
+            }
+        }
+    }
+
+    @Test
+    fun longRequestsAreReadInPartsWithoutCuttingWords() {
+        val request = WriterPrompt.turn("one two three ".repeat(100))
+        val parts = WriterPrompt.parts(request, 400)
+        assertEquals(request, parts.joinToString(""))
+        assertTrue(parts.toString(), parts.size > 3 && parts.all { it.length <= 400 })
+        assertTrue(parts.drop(1).all { it.startsWith(" ") })
+        assertEquals(listOf("short"), WriterPrompt.parts("short", 400))
+        val unspaced = "字".repeat(900)
+        assertEquals(listOf(unspaced), WriterPrompt.parts(unspaced, 400))
+    }
+
+    @Test
     fun theExamplesFollowTheRules() {
         for ((request, answer) in WriterPrompt.EXAMPLES) {
             assertNull("$request is repeated", WriterPrompt.askingAgain(answer, request, null))

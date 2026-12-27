@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(kylian_parakeet LANGUAGES C CXX)
+project(kylian LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -61,5 +61,16 @@ endif()
 # parakeet_jni.cpp hooks this to stop a pass in the middle of the encoder.
 target_link_options(kylian_parakeet PRIVATE -Wl,--wrap=ggml_backend_sched_graph_compute)
 
+# The language model for AI Compose runs in the prebuilt C library of LiteRT-LM, unpacked by Gradle.
+add_library(litert_lm SHARED IMPORTED)
+set_target_properties(litert_lm PROPERTIES
+    IMPORTED_LOCATION "${KYLIAN_LITERT_LM_DIR}/lib/${ANDROID_ABI}/liblitert-lm.so"
+    INTERFACE_INCLUDE_DIRECTORIES "${KYLIAN_LITERT_LM_DIR}/include"
+)
+add_library(kylian_writer SHARED writer_jni.cpp)
+target_link_libraries(kylian_writer PRIVATE litert_lm)
+target_compile_options(kylian_writer PRIVATE -fvisibility=hidden)
+
 # Android 15+ requires 16 KB ELF page alignment for native libraries.
 target_link_options(kylian_parakeet PRIVATE -Wl,-z,max-page-size=16384)
+target_link_options(kylian_writer PRIVATE -Wl,-z,max-page-size=16384)

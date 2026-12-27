@@ -40,11 +40,12 @@ interface DictationBackend {
     /**
      * Uploads [audio] while it is still being recorded, then returns the transcript. [request] is
      * read once the buffer is closed, so the user can change the mode while speaking. [onPreview]
-     * gets the text so far, from backends that have it before the recording ends.
+     * gets the text so far, from backends that have it before the recording ends, and whether the user
+     * has paused after exactly these words.
      */
     suspend fun dictate(
         audio: PcmBuffer,
-        onPreview: (String) -> Unit = {},
+        onPreview: (text: String, paused: Boolean) -> Unit = { _, _ -> },
         request: () -> DictationRequest,
     ): DictationResult
 
@@ -67,11 +68,20 @@ interface HistoryStore {
     suspend fun regenerate(id: String): HistoryDetail
 }
 
-/** A computer that writes what a spoken request asks for. It is given the text only, never the audio. */
+/** Writes what a spoken request asks for. It is given the text only, never the audio. */
 interface Writer {
+    /**
+     * Whether to start on a request when the user pauses, before they say that they are done. If they
+     * go on, that work is thrown away. Only for a writer on this phone: nothing else may get a request
+     * that the user can still cancel.
+     */
+    val writesAhead: Boolean get() = false
+
     /** Asked while the user is still talking, so a writer can use that time to get ready. */
     suspend fun canWrite(): Boolean
-    suspend fun compose(request: String): String
+
+    /** [onText] gets the text so far, whenever there is more of it, from writers that can tell. */
+    suspend fun compose(request: String, onText: (String) -> Unit = {}): String
 }
 
 /** Talks to one server for its whole life, so a dictation never moves to a different one halfway. */
@@ -92,7 +102,7 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
     override suspend fun canWrite(): Boolean = health().canWrite
 
     /** The server keeps neither the request nor what it wrote. */
-    override suspend fun compose(request: String): String = decodeResponse {
+    override suspend fun compose(request: String, onText: (String) -> Unit): String = decodeResponse {
         sendJson("POST", "/v1/compose", JSONObject().put("text", request), COMPOSE_TIMEOUT_MS).getString("text")
     }
 
@@ -135,7 +145,7 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
 
     override suspend fun dictate(
         audio: PcmBuffer,
-        onPreview: (String) -> Unit,
+        onPreview: (text: String, paused: Boolean) -> Unit,
         request: () -> DictationRequest,
     ): DictationResult {
         val boundary = "kylian-${UUID.randomUUID()}"

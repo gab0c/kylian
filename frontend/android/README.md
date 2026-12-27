@@ -31,7 +31,7 @@ The AOSP keyboard, which GrapheneOS ships, opens Kylian from its own microphone 
 
 AI Compose writes what you ask for, such as "tell Sam I'm running late". Tap **AI Compose** in the keyboard before or while you talk. The button is there once something can write:
 
-**On this phone** (needs 8 GB of memory). Tap **Download** next to **AI Compose** to get Google's Gemma 4 E2B: a 2.5 GB download that takes up 3.3 GB once it is in use. Everything stays on the phone and works offline. On a Pixel 6 Pro, a short message takes about two seconds. English works best. In other languages it now and then types your request as you said it.
+**On this phone** (needs 8 GB of memory). Tap **Download** next to **AI Compose** to get Google's Gemma 4 E2B: a 2.5 GB download that takes up 3.3 GB once it is in use. Everything stays on the phone and works offline. On a Pixel 6 Pro, the text starts to appear within about a second of your last word. English works best. In other languages it now and then types your request as you said it.
 
 **On your computer**, for phones with less memory. The phone still does the listening, and sends the text of the request:
 
@@ -56,7 +56,7 @@ Switch the mode selector at the top of Kylian to **Your computer** to dictate th
 
 ## How it behaves
 
-- **Live streaming transcription.** Audio is captured in 40 ms slices and transcribed while you speak. On-device Parakeet pre-warms as the voice panel opens and transcribes about once a second, so the panel shows your words phrase by phrase and little is left to do when you tap the check mark. The last words on the panel can still change; nothing is typed into the app before you tap it. In computer mode, audio streams over chunked HTTP.
+- **Live streaming transcription.** Audio is captured in 40 ms slices and transcribed while you speak. On-device Parakeet pre-warms as the voice panel opens and transcribes about once a second, so the panel shows your words phrase by phrase and little is left to do when you tap the check mark. The last words on the panel can still change; nothing is typed into the app before you tap the check mark. In computer mode, audio streams over chunked HTTP.
 - **Downloads.** A model download continues when you leave the app, and picks up where it stopped if it is interrupted.
 - **Memory hygiene.** The loaded on-device model uses ~466 MB of native RAM during live dictation and is unloaded automatically after 5 minutes of inactivity or when Android requests a memory trim.
 - **Nothing gets lost.** Recordings stay in memory only and are never written to storage. If a remote connection drops, Kylian resends automatically or keeps the recording until you retry or cancel.
@@ -64,9 +64,11 @@ Switch the mode selector at the top of Kylian to **Your computer** to dictate th
 - **Closing the panel stops the microphone.** Less than a second of audio is dropped. Anything longer is transcribed and copied to the clipboard if the field is gone.
 - **Password fields** never record. For fields that ask keyboards not to learn, such as private browser tabs, Kylian keeps no history: in on-device mode nothing is stored in the first place, and in computer mode the entry is removed from the backend after delivery.
 - **Dictionary.** Names and words you want spelled your way. Stored locally in SQLite in on-device mode (applied as phonetic/spelling post-correction to Parakeet output) or on the backend in computer mode. Paste a list to add one per line, or select a word in any app and choose “Add to Kylian dictionary”.
-- **AI Compose on the phone** loads its model when you pick AI Compose, while you talk, and frees the memory after 5 idle minutes. The model runs in a process of its own: if it fails, the keyboard still has your words. History keeps both what you said and what was written.
+- **AI Compose on the phone** loads its model when you pick AI Compose, while you talk, and keeps it loaded for the next request. The model runs in a process of its own. Android can end that at any time to get its memory back, and if it fails, the keyboard still has your words. History keeps both what you said and what was written.
+- **AI Compose starts early.** The model on the phone starts writing when you pause, and starts over if you go on, so a short text is often done when you tap the check mark. That takes some extra battery, so Kylian waits for the check mark in Battery Saver. A computer never gets a request before you tap it.
+- **AI Compose types while it writes.** The cancel button takes everything back. If you leave the field before the text is finished, the part that was typed stays there and the whole text goes to the clipboard.
 - **AI Compose on your computer** sends the text of the request, never the audio, and the backend stores neither the request nor the answer. The keyboard contacts the computer only after you pick AI Compose, so plain dictation stays offline and just as fast. In computer mode, AI Compose appears when the backend reports that Ollama is ready.
-- **If nothing can write**, Kylian types your words as you said them and tells you why. After 4 seconds of writing, the check mark lets you use your own words instead of waiting. After a minute Kylian does that by itself.
+- **If nothing can write**, Kylian types your words as you said them and tells you why. If no text appears for 4 seconds, the check mark lets you use your own words instead of waiting. After a minute Kylian does that by itself.
 
 ## Develop
 
@@ -79,7 +81,7 @@ cd frontend/android
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-CMake automatically fetches a pinned `whisper.cpp` source archive (SHA-256 verified) to build `libkylian_parakeet.so` with 16 KB ELF page alignment. To build offline against an existing local `whisper.cpp` checkout, set `KYLIAN_WHISPER_CPP_DIR=/path/to/whisper.cpp` (or pass `-PkylianWhisperCppDir=...`). To build a single ABI (for example `arm64-v8a` only), pass `-PkylianAbis=arm64-v8a`.
+CMake automatically fetches a pinned `whisper.cpp` source archive (SHA-256 verified) to build `libkylian_parakeet.so` with 16 KB ELF page alignment. To build offline against an existing local `whisper.cpp` checkout, set `KYLIAN_WHISPER_CPP_DIR=/path/to/whisper.cpp` (or pass `-PkylianWhisperCppDir=...`). Gradle downloads the C library of [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) once (136 MB for all platforms, SHA-256 verified) for `libkylian_writer.so`. To build a single ABI (for example `arm64-v8a` only), pass `-PkylianAbis=arm64-v8a`.
 
 There is no release signing key yet, so release builds are signed with your local debug key.
 
@@ -92,11 +94,11 @@ adb shell am start -d "'kylian://connect?server=http://127.0.0.1:8787'"
 
 | Package | Contents |
 | --- | --- |
-| `cpp` | CMake build and JNI bridge (`libkylian_parakeet.so`) to `whisper.cpp`'s Parakeet engine |
+| `cpp` | CMake build and the JNI bridges to `whisper.cpp`'s Parakeet engine (`libkylian_parakeet.so`) and to LiteRT-LM (`libkylian_writer.so`) |
 | `local` | On-device Parakeet engine, live transcriber, SHA-256 model downloader, local SQLite dictionary & history, and phonetic vocabulary corrector |
 | `api` | Optional remote backend client, store interfaces, models, and safe-address rules |
 | `audio` | Microphone capture and the in-memory PCM buffer |
 | `session` | The dictation state machine, independent of Android |
-| `writer` | AI Compose on the phone: the model's own process ([LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM)), its instructions, and the keyboard's connection to it |
+| `writer` | AI Compose on the phone: the model's own process, its instructions, and the keyboard's connection to it |
 | `ime` | The voice keyboard: panel, text insertion, switching back |
 | `ui` | Setup, model management, preferences, dictionary, and history |

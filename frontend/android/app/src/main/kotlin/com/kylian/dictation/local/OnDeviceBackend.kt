@@ -49,7 +49,7 @@ class OnDeviceBackend(
 
     override suspend fun dictate(
         audio: PcmBuffer,
-        onPreview: (String) -> Unit,
+        onPreview: (text: String, paused: Boolean) -> Unit,
         request: () -> DictationRequest,
     ): DictationResult {
         if (!isCpuSupported()) {
@@ -64,7 +64,9 @@ class OnDeviceBackend(
             emptyList()
         }
         val rawText = try {
-            transcribeStreaming(audio) { onPreview(VocabularyCorrector.apply(it, terms)) }
+            transcribeStreaming(audio) { text, paused ->
+                onPreview(VocabularyCorrector.apply(text, terms), paused)
+            }
         } catch (_: NoSpeechException) {
             throw ApiException("no_speech_detected", "No speech detected")
         }
@@ -92,7 +94,10 @@ class OnDeviceBackend(
         if (unsaved?.id == id) unsaved = null
     }
 
-    private suspend fun transcribeStreaming(audio: PcmBuffer, onText: (String) -> Unit): String = coroutineScope {
+    private suspend fun transcribeStreaming(
+        audio: PcmBuffer,
+        onText: (text: String, paused: Boolean) -> Unit,
+    ): String = coroutineScope {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         val reader = launch(ioDispatcher) {
             try {

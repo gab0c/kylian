@@ -149,8 +149,17 @@ class LiveTranscriberTest {
         channel: Channel<ShortArray>,
         userDone: CompletableDeferred<Int> = CompletableDeferred(),
         onText: (String) -> Unit = {},
+        onPause: (String) -> Unit = {},
     ) = async {
-        LiveTranscriber.transcribe(decoder, channel, userDone, onText) { testScheduler.currentTime * 1_000_000 }
+        LiveTranscriber.transcribe(
+            decoder,
+            channel,
+            userDone,
+            onText = { text, paused ->
+                onText(text)
+                if (paused) onPause(text)
+            },
+        ) { testScheduler.currentTime * 1_000_000 }
     }
 
     /** Every pass takes 300 ms, and what it hears are the bursts of sound in it. */
@@ -221,6 +230,20 @@ class LiveTranscriberTest {
         *(1..8).flatMap { listOf(tone(300, (it * 1_000).toShort()), silence(120)) }.toTypedArray(),
         tone(300, 9_000),
     )
+
+    @Test
+    fun saysThatTheUserPausedOnlyWhenTheTextHasEverything() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val shown = mutableListOf<String>()
+        val pauses = mutableListOf<String>()
+        val job = transcribing(SlowToneDecoder(), channel, onText = shown::add, onPause = pauses::add)
+        val talking = (1..8).flatMap { listOf(tone(300, (it * 1_000).toShort()), silence(60)) }.toTypedArray()
+        speak(channel, concat(silence(400), *talking, silence(1_000))).join()
+        assertTrue("There was text while the user was talking: $shown", shown.size > pauses.size)
+        assertEquals(setOf("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000."), pauses.toSet())
+        channel.close()
+        job.await()
+    }
 
     @Test
     fun checksTheLastWordsAgainWithMoreContextWhileTheUserPauses() = runTest {

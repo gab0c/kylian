@@ -5,7 +5,6 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
-import android.content.ComponentCallbacks2
 import android.os.PersistableBundle
 import com.kylian.dictation.api.DictationBackend
 import com.kylian.dictation.api.HistoryStore
@@ -141,10 +140,14 @@ class KylianApp : Application() {
         )
     }
 
+    /**
+     * Android calls this whenever the keyboard closes, not only when memory is short. Parakeet is back within
+     * a second, but the writing model is not, so that one stays. It has its own process, and Android ends
+     * that when it needs the memory.
+     */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (engineCreated) parakeetEngine.onTrimMemory(level)
-        if (writerCreated && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) phoneWriter.release()
     }
 
     fun copyToClipboard(text: String) {

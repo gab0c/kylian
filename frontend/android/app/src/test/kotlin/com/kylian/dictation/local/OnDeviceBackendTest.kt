@@ -38,7 +38,7 @@ class OnDeviceBackendTest {
         val previews = mutableListOf<String>()
         val pcm = PcmBuffer()
         val task = async {
-            backend.dictate(pcm, previews::add) { DictationRequest(DictationMode.STANDARD, null) }
+            backend.dictate(pcm, { text, _ -> previews += text }) { DictationRequest(DictationMode.STANDARD, null) }
         }
         // Feed odd-sized chunks to verify leftover byte stitching works cleanly.
         val raw = ByteBuffer.allocate(16_000).order(ByteOrder.LITTLE_ENDIAN)

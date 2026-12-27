@@ -110,13 +110,14 @@ object LiveTranscriber {
     /**
      * [userDone] completes when the user says they are done, with the number of samples recorded by then.
      * [audio] can still have some of those to deliver, and goes on for a moment after them.
-     * [onText] gets the text so far whenever there is more of it. Its last words can still change.
+     * [onText] gets the text so far whenever there is more of it. Its last words can still change. It is
+     * marked as paused when it has everything that was said, and the user is not talking right now.
      */
     suspend fun transcribe(
         decoder: SpeechDecoder,
         audio: ReceiveChannel<ShortArray>,
         userDone: Deferred<Int> = CompletableDeferred(),
-        onText: (String) -> Unit = {},
+        onText: (text: String, paused: Boolean) -> Unit = { _, _ -> },
         clockNanos: () -> Long = System::nanoTime,
     ): String = coroutineScope {
         decoder.warmUp()
@@ -165,7 +166,7 @@ object LiveTranscriber {
                         val elapsed = ((clockNanos() - active.startedNanos).coerceAtLeast(1L)) / 1_000_000_000.0
                         pace = elapsed / active.pass.work()
                         dictation.accept(active.pass, tokens)
-                        onText(dictation.text())
+                        onText(dictation.text(), dictation.hasPaused())
                     }
                     if (doneAt == null) userDone.onAwait { doneAt = it }
                 }
@@ -208,7 +209,7 @@ object LiveTranscriber {
                     ?: break
                 val tokens = active.deferred.await()
                 dictation.accept(active.pass, tokens)
-                onText(dictation.text())
+                onText(dictation.text(), false)
             }
 
             val finalText = dictation.text()
@@ -355,6 +356,9 @@ object LiveTranscriber {
             val (first, _) = unheardSpeech(pass.heard) ?: return false
             return first - pass.heard / SLICE < PAUSE_SLICES
         }
+
+        /** The text has all speech so far, and no more has come in while the last of it was transcribed. */
+        fun hasPaused() = tokens.isNotEmpty() && threshold != null && unheardSpeech(heard) == null
 
         /** Everything recorded until [sample] is here, and it ends in silence. */
         fun hasSettledAfter(sample: Int): Boolean {
