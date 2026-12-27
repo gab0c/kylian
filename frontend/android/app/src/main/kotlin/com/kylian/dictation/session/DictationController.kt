@@ -405,7 +405,8 @@ class DictationController(
             fail(Failure.ComposeFailed, canRetry = true)
         } else {
             // Typed right away where it is certain, because the last sentence can take a moment.
-            val text = current.cleanup?.finish(result.finalText) { fieldOf(current)?.type(it) }
+            val surroundings = fieldOf(current)?.surroundings
+            val text = current.cleanup?.finish(result.finalText, surroundings) { fieldOf(current)?.type(it) }
             deliver(current, result, text?.let(::Composition))
         }
     }

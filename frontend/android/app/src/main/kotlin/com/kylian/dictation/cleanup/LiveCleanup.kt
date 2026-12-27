@@ -66,11 +66,18 @@ class LiveCleanup(
     }
 
     /**
-     * The text to type for all that was said. [onText] gets the beginning of it, as soon as that is certain.
+     * The text to type for all that was said, into the field with these [surroundings]. [onText] gets the
+     * beginning of it, as soon as that is certain.
      */
-    suspend fun finish(text: String, onText: (String) -> Unit): String {
+    suspend fun finish(text: String, surroundings: Surroundings?, onText: (String) -> Unit): String {
         val all = split(text)
         val names = names.await()
+
+        fun write(passages: List<String>, isWhole: Boolean): String {
+            val written = tone.apply(passages.joinToString(" "), names, capitals, isWhole)
+            // Formal starts its sentences with a capital in every field.
+            return if (surroundings == null) written else Capitals.fit(written, surroundings, tone != Tone.FORMAL, names)
+        }
         val done = mutableListOf<String>()
         start(all, keep = all)
         withTimeoutOrNull(LIMIT_MS) {
@@ -81,11 +88,11 @@ class LiveCleanup(
                 // Cancelled, so that the next one does not have to wait for it.
                 if (!cleaning.isCompleted && !isWorthWaiting) cleaning.cancel()
                 done += if (cleaning.isCancelled) passage else cleaning.await()
-                if (done.size < all.size) onText(tone.apply(done.joinToString(" "), names, capitals, isWhole = false))
+                if (done.size < all.size) onText(write(done, isWhole = false))
             }
         }
         stop()
-        return tone.apply((done + all.drop(done.size)).joinToString(" "), names, capitals)
+        return write(done + all.drop(done.size), isWhole = true)
     }
 
     fun stop() {

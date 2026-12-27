@@ -17,6 +17,7 @@ import com.kylian.dictation.audio.CaptureListener
 import com.kylian.dictation.audio.PcmBuffer
 import com.kylian.dictation.cleanup.CleanupModel
 import com.kylian.dictation.cleanup.LiveCleanup
+import com.kylian.dictation.cleanup.Surroundings
 import com.kylian.dictation.cleanup.Tone
 import com.kylian.dictation.local.EngineException
 import com.kylian.dictation.local.ModelNotReadyException
@@ -42,6 +43,7 @@ class DictationControllerTest {
 
     private class FakeTarget(override var focus: Any?, var accepts: Boolean = true) : TextTarget {
         override var keepsHistory = true
+        override var surroundings = Surroundings(null)
         val inserted = mutableListOf<String>()
 
         /** What is in the field before the text is finished. */
@@ -224,6 +226,18 @@ class DictationControllerTest {
         assertEquals(listOf("Let's meet at three."), f.target.inserted)
         assertEquals("History gets both", listOf<String?>("Let's meet at three."), phone.written)
         assertEquals(1, cleaner.passages.size)
+    }
+
+    @Test
+    fun goesOnWithTheSentenceInTheField() = dictationTest { f ->
+        val phone = FakeBackend(onThisPhone = true).also { f.connected = it }
+        phone.answers += { result("Because the bus is late.") }
+        f.target.surroundings = Surroundings("I'll be there at six ")
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("because the bus is late."), f.target.inserted)
     }
 
     @Test

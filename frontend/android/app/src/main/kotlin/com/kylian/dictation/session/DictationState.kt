@@ -1,6 +1,7 @@
 package com.kylian.dictation.session
 
 import com.kylian.dictation.api.DictationMode
+import com.kylian.dictation.cleanup.Surroundings
 
 sealed interface DictationState {
     data object Idle : DictationState
@@ -64,6 +65,9 @@ interface TextTarget {
 
     /** False for fields that asked keyboards not to remember what is typed. */
     val keepsHistory: Boolean
+
+    /** What decides whether dictated text starts with a capital there. */
+    val surroundings: Surroundings
 
     /** Types what is new in a [text] that is still being written, in fields where it can be taken back. */
     fun type(text: String) = Unit

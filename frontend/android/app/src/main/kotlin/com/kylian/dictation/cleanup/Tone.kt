@@ -67,15 +67,9 @@ enum class Tone(val wire: String, val capitalizes: Boolean) {
         return (followsItem || leadsToItem || leadsToLast) && !(startsSentence(index) && this[index].word in OPENERS)
     }
 
-    private fun Token.lowercase(names: List<String>): Token {
-        // Also "Kylian's"
-        val stem = word.substringBefore('\'')
-        val isName = names.any { name -> Token.split(name).any { it.word == stem && it.word != it.text } }
-        val letters = text.filter(Char::isLetter)
-        // "NASA" and "iPhone" are spelled that way. "I'm" and "PM" are not.
-        val isSpelledThatWay = letters.drop(1).any(Char::isUpperCase) && word !in PLAIN
-        return if (isName || isSpelledThatWay) this else Token(text.lowercase())
-    }
+    /** "I'm" and "PM" are not spelled with capitals, only written that way. */
+    private fun Token.lowercase(names: List<String>) =
+        if (isSpelledWithCapitals(names) && word !in PLAIN) this else lowercase()
 
     private companion object {
         /** The same number as in Wispr Flow. */

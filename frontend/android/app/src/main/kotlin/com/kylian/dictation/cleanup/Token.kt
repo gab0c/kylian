@@ -24,6 +24,7 @@ internal class Token(val text: String) {
 
     fun withBefore(punctuation: String) = Token(punctuation + text.substring(first))
     fun withAfter(punctuation: String) = Token(text.substring(0, last + 1) + punctuation)
+    fun lowercase() = Token(text.lowercase())
     fun capitalized() = Token(text.replaceRange(first, first + 1, text[first].uppercase()))
 
     companion object {

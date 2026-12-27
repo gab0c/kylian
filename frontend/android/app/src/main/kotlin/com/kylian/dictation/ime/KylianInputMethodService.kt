@@ -17,6 +17,7 @@ import com.kylian.dictation.R
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.DictationMode
 import com.kylian.dictation.api.UnreachableException
+import com.kylian.dictation.cleanup.Surroundings
 import com.kylian.dictation.local.NativeParakeet
 import com.kylian.dictation.session.Delivery
 import com.kylian.dictation.session.DictationState
@@ -206,6 +207,12 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     private fun leaveKeyboard(): Boolean = switchToPreviousInputMethod()
 
+    override val surroundings: Surroundings
+        get() = Surroundings(
+            before = currentInputConnection?.getTextBeforeCursor(SENTENCE_LENGTH, 0),
+            wantsCapitals = currentInputEditorInfo.inputType and CAPITAL_FLAGS != 0,
+        )
+
     override fun type(text: String) {
         typer()?.type(text)
     }
@@ -319,6 +326,11 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     private companion object {
         const val NOTICE_MS = 2_500L
+
+        /** Enough to see how the text in front of the cursor ends. */
+        const val SENTENCE_LENGTH = 100
+        const val CAPITAL_FLAGS = InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_CAP_WORDS or
+            InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         const val RESTART_CHECKS = 5
         const val RESTART_CHECK_MS = 60L
     }

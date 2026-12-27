@@ -49,6 +49,8 @@ Fillers and repeats need nothing extra. Spoken corrections, better punctuation a
 
 **Auto-capitalization** is a switch of its own for the two casual tones, like on a normal keyboard. Casual starts with it on and very casual with it off. Without it, only the names in your dictionary and spellings such as "iPhone" and "NASA" keep their capitals.
 
+Kylian starts with a capital only where a normal keyboard would: in an empty field, on a new line, and after a period, question mark or exclamation mark. In the middle of a sentence it goes on in lowercase, in every tone. "I", days and months keep their capital there, and so do names in your dictionary. In fields that ask keyboards for no capitals, such as many search boxes, the casual tones start in lowercase too.
+
 ### AI Compose (optional)
 
 AI Compose writes what you ask for, such as "tell Sam I'm running late". Tap **AI Compose** in the keyboard before or while you talk. The button is there once something can write:
