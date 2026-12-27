@@ -259,6 +259,11 @@ class LocalHistoryStore(
         Unit
     }
 
+    override suspend fun clearHistory() = inStorage(ioDispatcher) {
+        db.writableDatabase.delete("history", null, null)
+        Unit
+    }
+
     override suspend fun regenerate(id: String): HistoryDetail = historyDetail(id)
 
     private companion object {

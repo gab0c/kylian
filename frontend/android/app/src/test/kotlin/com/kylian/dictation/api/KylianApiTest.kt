@@ -4,6 +4,8 @@ import com.kylian.dictation.audio.PcmBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -19,6 +21,7 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 
 /** Talks to a real socket, because streaming and cancellation only mean something on one. */
 class KylianApiTest {
@@ -180,6 +183,68 @@ class KylianApiTest {
         val writerOnly = Health(mapOf("ollama" to "ready"))
         assertTrue(writerOnly.canWrite)
         assertFalse(writerOnly.canCompose)
+    }
+
+    @Test
+    fun clearingDeletesEveryPageAndOlderVersions() = runBlocking {
+        // More than one page. Entry 7 was tried again once, and entry 9 is deleted by someone else.
+        val entries = (1..150).associateWith { if (it == 7) 2 else 1 }.toMutableMap()
+        serveHistory(entries, goneOnDelete = 9) { withTimeout(TIMEOUT_MS) { api.clearHistory() } }
+        assertEquals(emptyMap<Int, Int>(), entries)
+    }
+
+    @Test
+    fun clearingStopsAtAnErrorInsteadOfTryingForever() {
+        val entries = mutableMapOf(1 to 1, 2 to 1)
+        val error = assertThrows(ApiException::class.java) {
+            runBlocking { serveHistory(entries, failOnDelete = 2) { withTimeout(TIMEOUT_MS) { api.clearHistory() } } }
+        }
+        assertEquals("history_failed", error.code)
+        assertEquals(setOf(2), entries.keys)
+    }
+
+    /** A backend that keeps [entries], given as ID to number of versions. */
+    private suspend fun serveHistory(
+        entries: MutableMap<Int, Int>,
+        goneOnDelete: Int? = null,
+        failOnDelete: Int? = null,
+        call: suspend () -> Unit,
+    ) = coroutineScope {
+        fun answer(request: String): Pair<Int, String> {
+            if (request.startsWith("GET /prefix/v1/history?limit=100&offset=0 ")) {
+                val items = entries.keys.take(100).joinToString(",") {
+                    """{"id":"$it","created_at":"2026-01-01T00:00:00Z","text_preview":"Hello"}"""
+                }
+                return 200 to """{"items":[$items],"total":${entries.size}}"""
+            }
+            val id = Regex("^DELETE /prefix/v1/history/(\\d+) ").find(request)!!.groupValues[1].toInt()
+            if (id == failOnDelete) return 500 to """{"error":{"code":"history_failed","message":"Failed"}}"""
+            val versions = entries.remove(id)
+            if (id == goneOnDelete || versions == null) {
+                return 404 to """{"error":{"code":"history_not_found","message":"Gone"}}"""
+            }
+            if (versions > 1) entries[id] = versions - 1
+            return 204 to ""
+        }
+        val serving = launch(Dispatchers.IO) {
+            while (isActive) {
+                val socket = try {
+                    server.accept()
+                } catch (_: SocketException) {
+                    break
+                }
+                socket.use {
+                    val (status, body) = answer(it.getInputStream().readUntil("\r\n\r\n"))
+                    it.answer(status, body)
+                }
+            }
+        }
+        try {
+            call()
+        } finally {
+            server.close()
+            serving.cancelAndJoin()
+        }
     }
 
     private fun respondTo(status: Int, body: String, call: suspend () -> Unit) = runBlocking {

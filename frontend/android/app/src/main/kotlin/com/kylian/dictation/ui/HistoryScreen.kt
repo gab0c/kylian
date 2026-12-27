@@ -4,7 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.kylian.dictation.EngineMode
 import com.kylian.dictation.KylianApp
 import com.kylian.dictation.R
 import com.kylian.dictation.api.ApiException
@@ -42,6 +45,7 @@ import com.kylian.dictation.api.HistoryDetail
 import com.kylian.dictation.api.HistoryItem
 import com.kylian.dictation.api.UnreachableException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -60,6 +64,7 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
     var loading by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf<HistoryDetail?>(null) }
+    var confirmingClear by remember { mutableStateOf(false) }
     val unreachable = stringResource(R.string.history_unreachable)
 
     /** Runs one store request at a time and turns any failure into a message. */
@@ -74,6 +79,18 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
         val known = if (offset == 0) emptyList() else items.orEmpty()
         items = (known + page.items).distinctBy(HistoryItem::id)
         total = page.total
+    }
+
+    fun clear() = request {
+        val store = app.historyStore
+        try {
+            // Leaving the screen must not leave half of the history behind.
+            app.scope.async { store.clearHistory() }.await()
+        } finally {
+            val page = store.history(PAGE_SIZE, 0)
+            items = page.items
+            total = page.total
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
@@ -99,11 +116,22 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
         val shown = items
         LazyColumn(Modifier.fillMaxSize()) {
             item {
-                Text(
-                    stringResource(R.string.tab_history),
-                    style = MaterialTheme.typography.headlineLarge,
-                    modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp),
-                )
+                Row(
+                    // As high as the button, so the title stays in place when the button goes away.
+                    Modifier.fillMaxWidth().padding(start = 16.dp, top = 20.dp, end = 8.dp, bottom = 4.dp).heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.tab_history),
+                        style = MaterialTheme.typography.headlineLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (total > 0) {
+                        TextButton(onClick = { confirmingClear = true }, enabled = !loading) {
+                            Text(stringResource(R.string.history_clear))
+                        }
+                    }
+                }
             }
             val notice = problem
             if (notice != null || shown?.isEmpty() == true) {
@@ -124,6 +152,17 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+
+    if (confirmingClear) {
+        ClearHistoryDialog(
+            onThisPhone = settings.engineMode == EngineMode.ON_DEVICE,
+            onDismiss = { confirmingClear = false },
+            onConfirm = {
+                confirmingClear = false
+                clear()
+            },
+        )
     }
 
     open?.let { detail ->
@@ -182,6 +221,22 @@ private fun HistoryRow(item: HistoryItem, onClick: () -> Unit) {
         headlineContent = { Text(item.preview, maxLines = 3, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Text(if (item.composeFailed) stringResource(R.string.history_compose_failed, time) else time)
+        },
+    )
+}
+
+@Composable
+private fun ClearHistoryDialog(onThisPhone: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val detail = if (onThisPhone) R.string.history_clear_detail_local else R.string.history_clear_detail
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.history_clear_title)) },
+        text = { Text(stringResource(detail)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(stringResource(R.string.history_clear)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }

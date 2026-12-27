@@ -65,6 +65,9 @@ interface HistoryStore {
     suspend fun history(limit: Int, offset: Int): HistoryPage
     suspend fun historyDetail(id: String): HistoryDetail
     suspend fun deleteHistory(id: String)
+
+    /** Deletes every entry, not only the ones that are shown. */
+    suspend fun clearHistory()
     suspend fun regenerate(id: String): HistoryDetail
 }
 
@@ -135,6 +138,25 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
 
     override suspend fun deleteHistory(id: String) {
         call("DELETE", "/v1/history/$id", DEFAULT_TIMEOUT_MS) { readBody() }
+    }
+
+    /**
+     * The backend deletes one entry at a time. It lists the older version of an entry that was tried
+     * again only once the newer one is gone, so this goes on until the list is empty.
+     */
+    override suspend fun clearHistory() {
+        while (true) {
+            val entries = history(CLEAR_PAGE_SIZE, 0).items
+            if (entries.isEmpty()) return
+            for (entry in entries) {
+                try {
+                    deleteHistory(entry.id)
+                } catch (error: ApiException) {
+                    // Deleted from another device in the meantime.
+                    if (error.code != "history_not_found") throw error
+                }
+            }
+        }
     }
 
     override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome, written: String?) {
@@ -263,5 +285,8 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
         const val TRANSCRIPTION_TIMEOUT_MS = 300_000
         const val COMPOSE_TIMEOUT_MS = 60_000
         const val READ_BUFFER_BYTES = 32_000
+
+        /** The most the backend lists at once. */
+        const val CLEAR_PAGE_SIZE = 100
     }
 }

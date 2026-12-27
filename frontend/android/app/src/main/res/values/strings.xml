@@ -145,4 +145,8 @@
     <string name="history_compose_failed">%1$s · AI didn’t finish</string>
     <string name="history_retry">Try again</string>
     <string name="history_delete">Delete</string>
+    <string name="history_clear">Delete all</string>
+    <string name="history_clear_title">Delete all history?</string>
+    <string name="history_clear_detail">This deletes every dictation saved on your computer, including those from your other devices. You can’t undo it.</string>
+    <string name="history_clear_detail_local">This deletes every dictation saved on this phone. You can’t undo it.</string>
 </resources>
