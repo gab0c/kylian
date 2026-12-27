@@ -37,6 +37,17 @@ class ToneTest {
     }
 
     @Test
+    fun capitalsAreAChoiceOfTheirOwn() {
+        assertEquals(
+            "hey are you free tonight? i was thinking we could get dinner but only if you’re not too tired",
+            Tone.CASUAL.apply(said, capitals = false),
+        )
+        assertEquals("if it rains, i'll call sam", Tone.CASUAL.apply("If it rains, I'll call Sam.", capitals = false))
+        assertEquals("If it rains I'll call Sam", Tone.VERY_CASUAL.apply("If it rains, I'll call Sam.", capitals = true))
+        assertEquals("Formal always has them", said, Tone.FORMAL.apply(said, capitals = false))
+    }
+
+    @Test
     fun keepsTheCommasThatALotDependsOn() {
         for (tone in listOf(Tone.CASUAL, Tone.VERY_CASUAL)) {
             assertEquals("we need eggs, milk, and bread", tone.apply("we need eggs, milk, and bread."))
@@ -48,6 +59,7 @@ class ToneTest {
     @Test
     fun veryCasualKeepsSpecialSpellings() {
         assertEquals("the iPhone is at NASA by 3 pm", Tone.VERY_CASUAL.apply("The iPhone is at NASA by 3 PM."))
+        assertEquals("The iPhone is at NASA by 3 PM", Tone.VERY_CASUAL.apply("The iPhone is at NASA by 3 PM.", capitals = true))
         assertEquals("ask Kylian’s friend sam", Tone.VERY_CASUAL.apply("Ask Kylian’s friend Sam.", names = listOf("Kylian")))
     }
 
@@ -57,9 +69,9 @@ class ToneTest {
     @Test
     fun theBeginningLooksLikeTheBeginningOfTheWhole() {
         val rest = "It starts at 7, so don't be late."
-        for (tone in Tone.entries) {
-            val whole = tone.apply("$said $rest")
-            val beginning = tone.apply(said, isWhole = false)
+        for (tone in Tone.entries) for (capitals in listOf(true, false)) {
+            val whole = tone.apply("$said $rest", capitals = capitals)
+            val beginning = tone.apply(said, capitals = capitals, isWhole = false)
             assertEquals(beginning, whole.take(beginning.length))
         }
     }

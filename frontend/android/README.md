@@ -47,6 +47,8 @@ Fillers and repeats need nothing extra. Spoken corrections, better punctuation a
 | Casual | Hey are you free tonight? I was thinking we could get dinner but only if you're not too tired |
 | Very casual | hey are you free tonight? i was thinking we could get dinner but only if you're not too tired |
 
+**Auto-capitalization** is a switch of its own for the two casual tones, like on a normal keyboard. Casual starts with it on and very casual with it off. Without it, only the names in your dictionary and spellings such as "iPhone" and "NASA" keep their capitals.
+
 ### AI Compose (optional)
 
 AI Compose writes what you ask for, such as "tell Sam I'm running late". Tap **AI Compose** in the keyboard before or while you talk. The button is there once something can write:

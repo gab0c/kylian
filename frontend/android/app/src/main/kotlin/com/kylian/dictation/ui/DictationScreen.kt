@@ -59,6 +59,7 @@ import com.kylian.dictation.EngineMode
 import com.kylian.dictation.DownloadJob
 import com.kylian.dictation.KylianApp
 import com.kylian.dictation.R
+import com.kylian.dictation.Settings as KylianSettings
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.Health
 import com.kylian.dictation.api.KylianApi
@@ -225,7 +226,7 @@ fun DictationScreen(app: KylianApp, modifier: Modifier = Modifier) {
             )
             if (installedModels.isNotEmpty()) {
                 ComposeRows(app, status, settings.serverUrl, onEditServer = { editingServer = true })
-                CleanupRows(app, settings.cleanUp, settings.tone)
+                CleanupRows(app, settings)
             }
         } else {
             LanguageRow(settings.language) { code -> app.preferences.update { it.copy(language = code) } }
@@ -433,7 +434,8 @@ private fun ComposeRows(app: KylianApp, status: ServerStatus, serverUrl: String?
 
 /** What happens to dictation between hearing and typing it. */
 @Composable
-private fun CleanupRows(app: KylianApp, cleanUp: Boolean, tone: Tone) {
+private fun CleanupRows(app: KylianApp, settings: KylianSettings) {
+    val tone = settings.tone
     val installed = WriterModel.id in app.writerManager.installedIds.collectAsState().value
     val detail = when {
         !app.canRunWriter -> R.string.clean_up_detail_basic
@@ -444,16 +446,32 @@ private fun CleanupRows(app: KylianApp, cleanUp: Boolean, tone: Tone) {
         headlineContent = { Text(stringResource(R.string.clean_up)) },
         supportingContent = { Text(stringResource(detail)) },
         trailingContent = {
-            Switch(checked = cleanUp, onCheckedChange = { on -> app.preferences.update { it.copy(cleanUp = on) } })
+            Switch(checked = settings.cleanUp, onCheckedChange = { on -> app.preferences.update { it.copy(cleanUp = on) } })
         },
     )
     MenuRow(
         title = stringResource(R.string.tone),
         value = stringResource(toneName(tone)),
-        detail = tone.apply(stringResource(R.string.tone_example)),
+        detail = tone.apply(stringResource(R.string.tone_example), capitals = settings.capitals),
         options = Tone.entries.map { it to stringResource(toneName(it)) },
         onSelect = { next -> app.preferences.update { it.copy(tone = next) } },
     )
+    if (tone != Tone.FORMAL) {
+        ListItem(
+            headlineContent = { Text(stringResource(R.string.capitals)) },
+            supportingContent = { Text(stringResource(R.string.capitals_detail)) },
+            trailingContent = {
+                Switch(
+                    checked = settings.capitals,
+                    onCheckedChange = { on ->
+                        app.preferences.update {
+                            it.copy(capitalizedTones = if (on) it.capitalizedTones + tone else it.capitalizedTones - tone)
+                        }
+                    },
+                )
+            },
+        )
+    }
 }
 
 private fun toneName(tone: Tone): Int = when (tone) {

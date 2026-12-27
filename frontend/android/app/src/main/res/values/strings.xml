@@ -119,6 +119,8 @@
     <string name="tone_formal">Formal</string>
     <string name="tone_casual">Casual</string>
     <string name="tone_very_casual">Very casual</string>
+    <string name="capitals">Auto-capitalization</string>
+    <string name="capitals_detail">Capital letters for new sentences, names and “I”. Each tone remembers this setting.</string>
     <string name="tone_example">Hey, are you free tonight? I was thinking we could get dinner, but only if you’re not too tired.</string>
     <string name="start_on_switch">Listen right away</string>
     <string name="start_on_switch_detail">Start recording as soon as you switch to Kylian</string>

@@ -29,6 +29,7 @@ interface CleanupModel {
 class LiveCleanup(
     private val scope: CoroutineScope,
     private val tone: Tone,
+    private val capitals: Boolean,
     private val removesFillers: Boolean,
     private val model: CleanupModel?,
     vocabulary: suspend () -> List<String>,
@@ -80,11 +81,11 @@ class LiveCleanup(
                 // Cancelled, so that the next one does not have to wait for it.
                 if (!cleaning.isCompleted && !isWorthWaiting) cleaning.cancel()
                 done += if (cleaning.isCancelled) passage else cleaning.await()
-                if (done.size < all.size) onText(tone.apply(done.joinToString(" "), names, isWhole = false))
+                if (done.size < all.size) onText(tone.apply(done.joinToString(" "), names, capitals, isWhole = false))
             }
         }
         stop()
-        return tone.apply((done + all.drop(done.size)).joinToString(" "), names)
+        return tone.apply((done + all.drop(done.size)).joinToString(" "), names, capitals)
     }
 
     fun stop() {

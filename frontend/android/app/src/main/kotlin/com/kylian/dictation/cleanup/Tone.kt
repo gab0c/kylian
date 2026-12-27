@@ -3,30 +3,39 @@ package com.kylian.dictation.cleanup
 /**
  * How a dictation is written down. Like Wispr Flow's styles, a tone changes capitals and punctuation, and
  * never the words. What it knows about commas is mostly English, so other languages keep more of theirs.
+ *
+ * Like the auto-capitalization of a keyboard, capitals are a choice of their own, except in [FORMAL].
+ * [capitalizes] is what a tone starts with.
  */
-enum class Tone(val wire: String) {
+enum class Tone(val wire: String, val capitalizes: Boolean) {
     /** Capitals and full punctuation. */
-    FORMAL("formal"),
+    FORMAL("formal", capitalizes = true),
 
-    /** Capitals, but fewer commas and no period at the end. */
-    CASUAL("casual"),
+    /** Fewer commas and no period at the end. */
+    CASUAL("casual", capitalizes = true),
 
-    /** No capitals, almost no commas, and no period at the end. */
-    VERY_CASUAL("very_casual"),
+    /** Almost no commas, and no period at the end. */
+    VERY_CASUAL("very_casual", capitalizes = false),
     ;
 
     /**
-     * [names] are from the user's dictionary, and keep their capitals. When [text] is only the beginning,
-     * the result is the beginning of what the whole text will look like.
+     * Without [capitals], the text looks as if nobody had touched the shift key. [names] are from the user's
+     * dictionary, and keep theirs. When [text] is only the beginning, the result is the beginning of what
+     * the whole text will look like.
      */
-    fun apply(text: String, names: List<String> = emptyList(), isWhole: Boolean = true): String {
+    fun apply(
+        text: String,
+        names: List<String> = emptyList(),
+        capitals: Boolean = capitalizes,
+        isWhole: Boolean = true,
+    ): String {
         if (this == FORMAL) return text
         val tokens = Token.split(text)
         if (tokens.isEmpty()) return text
         val written = tokens.indices.map { index ->
             val token = tokens[index]
             val plain = if (token.after == "," && !tokens.needsComma(index)) token.withAfter("") else token
-            if (this == VERY_CASUAL) plain.lowercase(names) else plain
+            if (capitals) plain else plain.lowercase(names)
         }.toMutableList()
         val sentences = tokens.count(Token::endsSentence)
         if (isWhole && (this == VERY_CASUAL || sentences <= LONGEST_WITHOUT_PERIOD)) {

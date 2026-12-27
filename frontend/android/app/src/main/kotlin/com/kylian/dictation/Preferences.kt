@@ -23,7 +23,10 @@ data class Settings(
     val startOnSwitch: Boolean,
     val cleanUp: Boolean,
     val tone: Tone,
+    /** The tones that write capitals. Each one remembers this, because very casual is mostly used without. */
+    val capitalizedTones: Set<Tone>,
 ) {
+    val capitals: Boolean get() = tone in capitalizedTones
     val localModel: ParakeetModel get() = ParakeetModel.byId(localModelId)
     val dictation get() = DictationSettings(language)
 }
@@ -43,6 +46,7 @@ class Preferences(context: Context) {
             putBoolean(START_ON_SWITCH, next.startOnSwitch)
             putBoolean(CLEAN_UP, next.cleanUp)
             putString(TONE, next.tone.wire)
+            for (tone in Tone.entries) putBoolean(CAPITALS + tone.wire, tone in next.capitalizedTones)
         }
         mutableSettings.value = next
     }
@@ -71,6 +75,7 @@ class Preferences(context: Context) {
             startOnSwitch = store.getBoolean(START_ON_SWITCH, true),
             cleanUp = store.getBoolean(CLEAN_UP, true),
             tone = store.getString(TONE, null).let { saved -> Tone.entries.find { it.wire == saved } } ?: Tone.FORMAL,
+            capitalizedTones = Tone.entries.filter { store.getBoolean(CAPITALS + it.wire, it.capitalizes) }.toSet(),
         )
     }
 
@@ -82,6 +87,9 @@ class Preferences(context: Context) {
         const val START_ON_SWITCH = "start_on_switch"
         const val CLEAN_UP = "clean_up"
         const val TONE = "tone"
+
+        /** Followed by the tone. */
+        const val CAPITALS = "capitals_"
         const val KEYBOARD_SELECTED = "keyboard_selected"
     }
 }

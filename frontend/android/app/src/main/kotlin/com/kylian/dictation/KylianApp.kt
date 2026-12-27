@@ -97,6 +97,7 @@ class KylianApp : Application() {
         return LiveCleanup(
             scope = scope,
             tone = settings.tone,
+            capitals = settings.capitals,
             removesFillers = settings.cleanUp,
             model = if (settings.cleanUp && writesOnThisPhone) phoneWriter else null,
             vocabulary = localVocabulary::snapshot,

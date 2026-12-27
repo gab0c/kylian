@@ -165,7 +165,7 @@ class DictationControllerTest {
         val controller =
             DictationController(
                 scope.backgroundScope, Dispatchers.IO, capture, { connected }, { writer },
-                { LiveCleanup(scope.backgroundScope, Tone.FORMAL, removesFillers = cleaner != null, cleaner) { emptyList() } },
+                { LiveCleanup(scope.backgroundScope, Tone.FORMAL, capitals = true, removesFillers = cleaner != null, cleaner) { emptyList() } },
                 clipboard::add,
             ).also { it.target = target }
         val state get() = controller.state.value

@@ -38,7 +38,7 @@ class LiveCleanupTest {
     private val shown = mutableListOf<String>()
 
     private fun TestScope.cleanup(tone: Tone = Tone.FORMAL, removesFillers: Boolean = true, model: CleanupModel? = this@LiveCleanupTest.model) =
-        LiveCleanup(backgroundScope, tone, removesFillers, model) { emptyList() }.also { runCurrent() }
+        LiveCleanup(backgroundScope, tone, tone.capitalizes, removesFillers, model) { emptyList() }.also { runCurrent() }
 
     @Test
     fun cleansUpWhatIsCompleteWhileTheUserIsTalking() = runTest {
