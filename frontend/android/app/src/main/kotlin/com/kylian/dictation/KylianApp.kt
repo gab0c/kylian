@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.os.PersistableBundle
+import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.DictationBackend
 import com.kylian.dictation.api.HistoryStore
 import com.kylian.dictation.api.KylianApi
@@ -104,8 +105,14 @@ class KylianApp : Application() {
         )
     }
 
+    /** Loads the model for the next dictation, while nobody is waiting for it. */
     suspend fun prepareWriter() {
-        if (writesOnThisPhone) phoneWriter.canWrite()
+        if (!isOnDevice || !writesOnThisPhone) return
+        try {
+            if (preferences.settings.value.cleanUp) phoneWriter.prepareCleanup() else phoneWriter.canWrite()
+        } catch (_: ApiException) {
+            // The dictation tries again.
+        }
     }
 
     fun deleteWriter() {
@@ -141,12 +148,14 @@ class KylianApp : Application() {
     val vocabularyStore: VocabularyStore get() = if (isOnDevice) localVocabulary else api
     val historyStore: HistoryStore get() = if (isOnDevice) localHistory else api
 
+    val microphone by lazy { MicrophoneCapture(this) }
+
     /** Lives as long as the process, so a dictation survives the keyboard being closed. */
     val dictation by lazy {
         DictationController(
             scope = scope,
             captureDispatcher = Dispatchers.IO,
-            capture = MicrophoneCapture(this),
+            capture = microphone,
             connect = ::backend,
             connectWriter = ::writer,
             startCleanup = ::startCleanup,

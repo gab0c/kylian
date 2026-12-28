@@ -49,7 +49,7 @@ else()
     FetchContent_MakeAvailable(whisper_cpp)
 endif()
 
-add_library(kylian_parakeet SHARED parakeet_jni.cpp)
+add_library(kylian_parakeet SHARED parakeet_jni.cpp parakeet_loader.cpp)
 
 target_link_libraries(kylian_parakeet PRIVATE parakeet log)
 
@@ -60,6 +60,9 @@ endif()
 
 # parakeet_jni.cpp hooks this to stop a pass in the middle of the encoder.
 target_link_options(kylian_parakeet PRIVATE -Wl,--wrap=ggml_backend_sched_graph_compute)
+
+# parakeet_loader.cpp hooks this to fill several tensors at the same time.
+target_link_options(kylian_parakeet PRIVATE -Wl,--wrap=ggml_backend_tensor_set)
 
 # The language model for AI Compose runs in the prebuilt C library of LiteRT-LM, unpacked by Gradle.
 add_library(litert_lm SHARED IMPORTED)

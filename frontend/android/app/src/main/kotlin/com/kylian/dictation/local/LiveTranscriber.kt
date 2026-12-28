@@ -51,6 +51,9 @@ object LiveTranscriber {
     /** The very first pass comes sooner, because the first words show that Kylian hears the user. */
     private const val FIRST_WAIT_SLICES = 25
 
+    /** So much speech can already have a word in it. */
+    private const val GLIMPSE_SLICES = 10
+
     /**
      * No pass has more new speech than 20 seconds. The time for a pass grows faster than its length: 10
      * seconds take 2 on a Pixel 7 Pro, but 165 seconds take 92.
@@ -135,9 +138,27 @@ object LiveTranscriber {
         decoder.warmUp()
         val dictation = Dictation()
         var running: Running? = null
+
+        /**
+         * A look at the very first words, only to show that Kylian hears the user. The text does not come from
+         * here, and it makes way for every pass.
+         */
+        var glimpse: Deferred<List<Token>>? = null
+        var hasShownWords = false
         var audioClosed = false
         var doneAt: Int? = null
         var pace = 0.2
+
+        fun look(samples: ShortArray) = async {
+            try {
+                decoder.decode(samples)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // The first pass has the same problem, and there it counts.
+                emptyList()
+            }
+        }
 
         fun launchPass(pass: Pass): Running {
             val slice = dictation.copySamples(pass.start, pass.endExclusive)
@@ -154,6 +175,11 @@ object LiveTranscriber {
                 }
             }
             return Running(pass, clockNanos(), deferred)
+        }
+
+        fun show(text: String, paused: Boolean) {
+            if (text.isNotEmpty()) hasShownWords = true
+            onText(text, paused)
         }
 
         /** [active] misses the latest speech, and one new pass over everything unheard would end sooner. */
@@ -178,7 +204,11 @@ object LiveTranscriber {
                         val elapsed = ((clockNanos() - active.startedNanos).coerceAtLeast(1L)) / 1_000_000_000.0
                         pace = elapsed / active.pass.work()
                         dictation.accept(active.pass, tokens)
-                        onText(dictation.text(), dictation.hasPaused())
+                        show(dictation.text(), dictation.hasPaused())
+                    }
+                    glimpse?.onAwait { tokens ->
+                        glimpse = null
+                        show(tokens.joinToString("", transform = Token::text).trim(), false)
                     }
                     if (doneAt == null) userDone.onAwait { doneAt = it }
                 }
@@ -197,11 +227,17 @@ object LiveTranscriber {
                         running = null
                     }
                 }
-                if (running == null) running = dictation.nextPass()?.let(::launchPass)
+                if (running == null) running = dictation.nextPass()?.let {
+                    glimpse?.cancel()
+                    glimpse = null
+                    launchPass(it)
+                }
+                if (running == null && glimpse == null && !hasShownWords) glimpse = dictation.firstWords()?.let(::look)
                 val covered = running?.pass?.heard ?: dictation.heard
                 if (dictation.unheardSpeech(covered) != null) decoder.warmUp()
             }
 
+            glimpse?.cancel()
             // Nothing more is coming. Cancel an in-flight pass if restarting with all remaining audio is faster.
             running?.let {
                 val unwanted = when (it.pass.purpose) {
@@ -348,6 +384,13 @@ object LiveTranscriber {
         }
 
         fun hasNewSpeechPass() = newSpeechPass() != null
+
+        /** All there is of the first words, once that can be more than a noise. */
+        fun firstWords(): ShortArray? {
+            val (first, _) = unheardSpeech(heard) ?: return null
+            if (heard > 0 || levelCount - first < GLIMPSE_SLICES) return null
+            return copySamples(max(0, first - MARGIN_SLICES) * SLICE, sampleCount)
+        }
 
         /**
          * It has just gone quiet after a few words that no finished pass covers. With more words waiting,

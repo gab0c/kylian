@@ -13,7 +13,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -39,7 +38,7 @@ interface SpeechDecoder {
 /**
  * Owns one native Parakeet context in memory on a dedicated single-threaded executor.
  *
- * - Pre-warms asynchronously when the voice keyboard opens so the ~0.6 s load overlaps with speech.
+ * - Pre-warms asynchronously when the voice keyboard opens so the ~0.3 s load overlaps with speech.
  * - Cancelling a suspended [decode] immediately aborts the in-flight GGML pass via JNI.
  * - Releases the ~466 MiB context after [idleTimeoutMs] of inactivity or on Android memory trim.
  */
@@ -163,7 +162,6 @@ class ParakeetEngine(
         if (loadedHandle != 0L && loadedPath == path) return loadedHandle
         unloadOnExecutor()
         if (!file.isFile) throw ModelNotReadyException()
-        thread(name = "kylian-read-ahead", isDaemon = true) { file.readAhead() }
         val handle = bridge.init(path)
         if (handle == 0L) throw EngineException("Couldn’t load the speech model")
         loadedPath = path

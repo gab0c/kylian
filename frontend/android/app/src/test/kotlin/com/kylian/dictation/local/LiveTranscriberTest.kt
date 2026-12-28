@@ -191,12 +191,13 @@ class LiveTranscriberTest {
         val decoder = SlowToneDecoder()
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         val job = transcribing(decoder, channel)
-        val before = concat(silence(400), tone(300, 1_000), silence(600))
-        speak(channel, concat(before, tone(300, 2_000), silence(120), tone(300, 3_000), silence(400))).join()
+        speak(channel, concat(silence(400), tone(300, 1_000), silence(600))).join()
+        val (passes, dropped) = decoder.passes to decoder.dropped
+        speak(channel, concat(tone(300, 2_000), silence(120), tone(300, 3_000), silence(400))).join()
         channel.close()
         assertEquals("w1000 w2000 w3000.", job.await())
-        assertEquals(1, decoder.dropped)
-        assertEquals(3, decoder.passes)
+        assertEquals(1, decoder.dropped - dropped)
+        assertEquals(2, decoder.passes - passes)
     }
 
     @Test
@@ -207,9 +208,29 @@ class LiveTranscriberTest {
         speak(channel, concat(silence(400), tone(3_000, 2_000), silence(400))).join()
         channel.close()
         job.await()
-        // Half a second of speech, and the 300 ms that a pass takes. The next ones wait for more to listen to.
-        assertTrue("$shown", shown[0] in 1_200..1_300)
-        assertTrue("$shown", shown[1] - shown[0] >= 700)
+        // A fifth of a second of speech, and the 300 ms that a pass takes.
+        assertTrue("$shown", shown[0] in 900..1_000)
+        // The first pass that counts starts after half a second of speech. The next ones wait for more.
+        assertTrue("$shown", shown[1] in 1_200..1_300)
+        assertTrue("$shown", shown[2] - shown[1] >= 700)
+    }
+
+    /** The decoder mishears whatever is shorter than half a second. */
+    @Test
+    fun theFirstGlimpseIsOnlyForShow() = runTest {
+        val slow = SlowToneDecoder()
+        val decoder = object : SpeechDecoder by slow {
+            override suspend fun decode(samples: ShortArray) =
+                slow.decode(samples).map { if (samples.size < ms(500)) it.copy(text = it.text.replace("w2000", "oops")) else it }
+        }
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val shown = mutableListOf<String>()
+        val job = transcribing(decoder, channel, onText = shown::add)
+        speak(channel, concat(silence(400), tone(3_000, 2_000), silence(400))).join()
+        channel.close()
+        assertEquals("oops.", shown.first())
+        assertEquals("w2000.", job.await())
+        assertEquals(setOf("w2000."), shown.drop(1).toSet())
     }
 
     @Test

@@ -29,6 +29,9 @@ sealed interface DictationState {
     data class Delivered(val delivery: Delivery, val composeProblem: ComposeProblem? = null) : DictationState
 
     data class Failed(val failure: Failure, val canRetry: Boolean) : DictationState
+
+    /** The user is done, but the text is not. */
+    val isUnfinished get() = this is Transcribing || this is Composing
 }
 
 /** What the panel animates while listening: loudness from 0 to 1, and time recorded so far. */

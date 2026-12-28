@@ -49,6 +49,9 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     private var panel: VoicePanel? = null
     private var startWhenShown = false
 
+    /** The user is back while Android had paused Kylian in the middle of the last dictation. */
+    private var startAfterLast = false
+
     override var focus: Any? = null
         private set
     private var typer: FieldTyper? = null
@@ -58,6 +61,8 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     override fun onCreate() {
         super.onCreate()
         startWhenShown = !app.preferences.keyboardSelected
+        // The panel shows up a moment from now, and only then Kylian starts to listen.
+        if (startWhenShown && app.preferences.settings.value.startOnSwitch) app.microphone.prepare()
         app.preferences.keyboardSelected = true
         dictation.target = this
         scope.launch {
@@ -74,6 +79,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     override fun onDestroy() {
         dictation.stopListening()
         dictation.acknowledge()
+        app.microphone.discard()
         if (dictation.target === this) dictation.target = null
         app.preferences.keyboardSelected = false
         scope.cancel()
@@ -138,13 +144,15 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
             )
         }
         if (onDevice && ready) {
-            // Overlap the ~0.6 s native model load with microphone startup and the first words.
+            // Overlap the ~0.3 s native model load with microphone startup and the first words.
             app.parakeetEngine.warmUp()
         }
         val switchedHere = startWhenShown
         startWhenShown = false
         val unsent = (dictation.state.value as? DictationState.Failed)?.canRetry == true
-        if (switchedHere && !unsent && app.preferences.settings.value.startOnSwitch) startDictation()
+        if (switchedHere && !unsent && app.preferences.settings.value.startOnSwitch) {
+            if (dictation.state.value.isUnfinished) startAfterLast = true else startDictation()
+        }
         if (!onDevice && !restarting) checkServer()
     }
 
@@ -153,8 +161,9 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         dictation.stopListening()
         // Never stay behind as the everyday keyboard once the user has moved on. A dictation that is
         // still being transcribed or written leaves when it is delivered.
-        val state = dictation.state.value
-        if (state !is DictationState.Transcribing && state !is DictationState.Composing) leaveKeyboard()
+        startAfterLast = false
+        app.microphone.discard()
+        if (!dictation.state.value.isUnfinished) leaveKeyboard()
     }
 
     private fun startDictation() {
@@ -189,7 +198,12 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     /** Starts over with every new state, so anything the user does cuts a notice short. */
     private suspend fun onStateChanged(state: DictationState) {
         when (state) {
-            is DictationState.Delivered -> {
+            is DictationState.Delivered -> if (startAfterLast && isInputViewShown) {
+                startAfterLast = false
+                toast(state)
+                dictation.acknowledge()
+                startDictation()
+            } else {
                 if (state.composeProblem != null || state.delivery == Delivery.COPIED) {
                     // The panel says it, because Android drops the toasts of an app that may not notify.
                     if (isInputViewShown) delay(NOTICE_MS) else toast(state)
@@ -197,7 +211,10 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
                 dictation.acknowledge()
                 leaveKeyboard()
             }
-            is DictationState.Failed -> if (!isInputViewShown) leaveKeyboard()
+            is DictationState.Failed -> {
+                startAfterLast = false
+                if (!isInputViewShown) leaveKeyboard()
+            }
             else -> Unit
         }
     }

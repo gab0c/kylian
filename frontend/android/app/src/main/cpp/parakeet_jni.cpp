@@ -4,6 +4,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "parakeet.h"
+#include "parakeet_loader.h"
 
 #include <algorithm>
 #include <atomic>
@@ -119,7 +120,7 @@ Java_com_kylian_dictation_local_NativeParakeet_nativeInit(
 
     parakeet_context_params params = parakeet_context_default_params();
     params.use_gpu = false;
-    parakeet_context * ctx = parakeet_init_from_file_with_params(path.c_str(), params);
+    parakeet_context * ctx = load_parakeet(path, params);
     if (ctx == nullptr) {
         return 0;
     }

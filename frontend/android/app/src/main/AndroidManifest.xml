@@ -59,6 +59,14 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".DownloadJob"
             android:exported="false"
