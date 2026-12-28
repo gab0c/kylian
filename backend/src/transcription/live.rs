@@ -50,6 +50,8 @@ const MAX_WAIT_SLICES: usize = 4 * 50;
 /// because the first words show the user that Kylian hears them.
 const GLIMPSE_SLICES: usize = 2 * 50;
 const FIRST_GLIMPSE_SLICES: usize = 25;
+/// Loading an engine for a glimpse starts this long before.
+const LOADING_SLICES: usize = 50;
 /// Speech that stopped this long ago may be a pause, which calls for a real pass instead.
 const TALKING_SLICES: usize = 3;
 /// No pass has more new speech than 20 seconds, because the time for a pass grows faster than its
@@ -95,7 +97,8 @@ pub struct Token {
 /// Turns 16 kHz mono samples into text.
 #[async_trait]
 pub trait SpeechDecoder: Send + Sync {
-    /// Gets ready for the next `count` calls to `decode` in the background.
+    /// Gets ready in the background for `count` calls to `decode` at the same time. Calls that are
+    /// being worked on are among them.
     fn warm_up(&self, count: usize);
     /// Dropping the future stops the work.
     async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError>;
@@ -181,6 +184,16 @@ struct Running {
     decoding: Decoding,
 }
 
+impl Running {
+    /// Whether the last pass would be done sooner if it covered this speech as well, instead of
+    /// waiting for this pass. `pace` is the time taken per unit of work.
+    fn is_quicker_to_repeat(&self, dictation: &Dictation, pace: f64) -> bool {
+        let remaining = self.pass.work() * pace - self.started.elapsed().as_secs_f64();
+        let repeated = (self.pass.heard - dictation.heard) as f64 / SAMPLE_RATE as f64;
+        remaining > repeated * pace
+    }
+}
+
 async fn transcribe(
     decoder: Arc<dyn SpeechDecoder>,
     mut audio: mpsc::UnboundedReceiver<Vec<i16>>,
@@ -240,25 +253,29 @@ async fn transcribe(
             }
         }
         // Another pass will follow only if the user goes on. Until then, leave the CPU to this one.
-        let covered = running
+        let pass = running
             .as_ref()
-            .filter(|running| !running.pass.is_glimpse())
-            .map_or(dictation.heard, |running| running.pass.heard);
-        if dictation.unheard_speech(covered).is_some() {
-            // A pass can replace a glimpse at any time, and must not have to wait until it can start.
-            let glimpse_possible = running.is_none() && is_watched();
-            decoder.warm_up(if glimpse_possible { 2 } else { 1 });
+            .filter(|running| !running.pass.is_glimpse());
+        let covered = pass.map_or(dictation.heard, |running| running.pass.heard);
+        if let Some(due) = dictation.glimpse_due(covered) {
+            // A pass can take the place of a glimpse at any time, and the last one that of another
+            // pass. Neither must have to wait for the model.
+            let glimpse_soon = is_watched() && due <= dictation.levels.len() + LOADING_SLICES;
+            let replaceable =
+                pass.is_some_and(|running| running.is_quicker_to_repeat(&dictation, pace));
+            decoder.warm_up(if glimpse_soon || replaceable { 2 } else { 1 });
         }
     }
 
     // Everything has arrived. Let a pass finish if it covers all speech, or if it is so far along
     // that waiting for it is quicker than covering the same speech again. No other pass covers a
     // skipped opening. A second opinion is not worth a wait.
-    if let Some(Running { pass, started, .. }) = &running {
-        let remaining = pass.work() * pace - started.elapsed().as_secs_f64();
-        let saved = (pass.heard - dictation.heard) as f64 / SAMPLE_RATE as f64 * pace;
-        let unwanted = match pass.purpose {
-            Purpose::NewSpeech { .. } => dictation.speech_after(pass.heard) && remaining > saved,
+    if let Some(latest) = &running {
+        let unwanted = match latest.pass.purpose {
+            Purpose::NewSpeech { .. } => {
+                dictation.speech_after(latest.pass.heard)
+                    && latest.is_quicker_to_repeat(&dictation, pace)
+            }
             Purpose::Opening => false,
             Purpose::SecondOpinion | Purpose::Glimpse => true,
         };
@@ -458,14 +475,12 @@ impl Dictation {
 
     /// A look at the words since the last pass, if the user goes on talking and it is time for one.
     fn next_glimpse(&mut self) -> Option<Pass> {
-        let (first, last) = self.unheard_speech(self.heard)?;
         let now = self.levels.len();
-        let wait = if self.heard == 0 && self.glimpsed == 0 {
-            FIRST_GLIMPSE_SLICES
-        } else {
-            GLIMPSE_SLICES
-        };
-        if now - first.max(self.glimpsed) < wait || now - last > TALKING_SLICES {
+        if now < self.glimpse_due(self.heard)? {
+            return None;
+        }
+        let (first, last) = self.unheard_speech(self.heard)?;
+        if now - last > TALKING_SLICES {
             return None;
         }
         self.glimpsed = now;
@@ -473,6 +488,17 @@ impl Dictation {
             purpose: Purpose::Glimpse,
             ..self.pass(first, last)
         })
+    }
+
+    /// The slice at which it is time for a glimpse at the speech after a sample, if there is any.
+    fn glimpse_due(&self, sample: usize) -> Option<usize> {
+        let (first, _) = self.unheard_speech(sample)?;
+        let wait = if self.heard == 0 && self.glimpsed == 0 {
+            FIRST_GLIMPSE_SLICES
+        } else {
+            GLIMPSE_SLICES
+        };
+        Some(first.max(self.glimpsed) + wait)
     }
 
     /// The pass needed once all audio has arrived, if the text does not cover everything yet.
@@ -882,6 +908,8 @@ mod tests {
     #[derive(Default)]
     struct ToneDecoder {
         passes: Mutex<Vec<usize>>,
+        /// The most calls at the same time it had to get ready for.
+        ready: Mutex<usize>,
         broken: bool,
         /// Hears different words in every pass.
         unsteady: bool,
@@ -889,7 +917,10 @@ mod tests {
 
     #[async_trait]
     impl SpeechDecoder for ToneDecoder {
-        fn warm_up(&self, _: usize) {}
+        fn warm_up(&self, count: usize) {
+            let mut ready = self.ready.lock().unwrap();
+            *ready = count.max(*ready);
+        }
 
         async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
             let mut passes = self.passes.lock().unwrap();
@@ -1647,11 +1678,13 @@ mod tests {
         let last = decoder.passes.lock().unwrap().len();
         let text: Vec<_> = (1..=9).map(|word| format!("w{word}{last}")).collect();
         assert_eq!(live.finish().await.unwrap(), text.join(" ") + ".");
+        assert_eq!(*decoder.ready.lock().unwrap(), 2);
 
-        // Without anyone to show it to, there is only that pass.
+        // Without anyone to show it to, there is only that pass, and one model to load.
         let decoder = unsteady();
         dictate(&decoder, &audio).await.0.unwrap();
         assert_eq!(decoder.passes.lock().unwrap().len(), 1);
+        assert_eq!(*decoder.ready.lock().unwrap(), 1);
     }
 
     #[tokio::test(start_paused = true)]
