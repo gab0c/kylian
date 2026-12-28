@@ -195,6 +195,24 @@ class LiveCleanupTest {
     }
 
     @Test
+    fun aLongDictationOnlyUsesTheModelWhereItMatters() = runTest {
+        model.answer = { if (it == CORRECTED) CORRECT else it }
+        val cleanup = cleanup()
+        val sentences = List(20) { "This is sentence number $it of a dictation that goes on for minutes." }
+        for (count in 1..sentences.size) {
+            cleanup.heard(sentences.take(count).joinToString(" "), paused = false)
+            runCurrent()
+        }
+        val inTheFirstMinute = model.passages.size
+        assertTrue("$inTheFirstMinute", inTheFirstMinute in 10..14)
+        val text = (sentences + CORRECTED + FIRST).joinToString(" ")
+        cleanup.heard(text, paused = false)
+        runCurrent()
+        assertEquals(listOf(CORRECTED), model.passages.drop(inTheFirstMinute))
+        assertEquals(text.replace(CORRECTED, CORRECT), cleanup.finish(text, null, shown::add))
+    }
+
+    @Test
     fun aSentenceThatIsSaidTwiceIsTypedTwice() = runTest {
         val cleanup = cleanup()
         val text = "$FIRST $FIRST $SECOND $SECOND"

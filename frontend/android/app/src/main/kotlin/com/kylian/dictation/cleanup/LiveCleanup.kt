@@ -152,11 +152,13 @@ class LiveCleanup(
 
     private fun start(wanted: List<String>, keep: List<String>) {
         val current = keep.map(::keyOf).toSet()
+        // The model warms up the phone, which slows down Parakeet. In a long dictation it only does what matters.
+        val isLong = keep.sumOf(String::length) > LONG
         passages.keys.filterNot(current::contains).forEach { passages.remove(it)?.result?.cancel() }
         for (passage in wanted) {
             val key = keyOf(passage)
             val isLikely = Edits.areLikely(passage)
-            if (model == null || key in passages || (userIsDone && !(isLikely && ready.isCompleted))) continue
+            if (model == null || key in passages || (userIsDone && !(isLikely && ready.isCompleted)) || (isLong && !isLikely)) continue
             passages[key] = Cleaning(scope.async { cleanUp(passage) }, isLikely)
         }
     }
@@ -177,6 +179,9 @@ class LiveCleanup(
     }
 
     companion object {
+        /** In characters, which is about a minute. */
+        private const val LONG = 900
+
         /** So many passages at the end can still change when the last words come in. */
         private const val UNCERTAIN = 2
 
