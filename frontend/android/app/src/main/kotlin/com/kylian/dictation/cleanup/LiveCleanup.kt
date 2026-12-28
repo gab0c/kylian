@@ -2,6 +2,7 @@ package com.kylian.dictation.cleanup
 
 import com.kylian.dictation.api.ApiException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -55,7 +56,8 @@ class LiveCleanup(
     private val typed = mutableMapOf<String, String>()
     private var userIsDone = false
 
-    private fun prepare(): Deferred<Boolean> = scope.async {
+    /** Undispatched, because the keyboard is about to draw itself, and the model can use that time. */
+    private fun prepare(): Deferred<Boolean> = scope.async(start = CoroutineStart.UNDISPATCHED) {
         try {
             model?.prepareCleanup()
             model != null

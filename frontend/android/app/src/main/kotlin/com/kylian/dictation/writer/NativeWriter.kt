@@ -19,19 +19,12 @@ class NativeModel(file: File, cache: File, tokens: Int, threads: Int) : Closeabl
         if (handle == 0L) throw WriterException("Couldn't load the model")
     }
 
-    /** Reads the [instructions], which takes seconds. Returns null when it is no longer [wanted]. */
-    fun writer(instructions: List<String>, wanted: () -> Boolean): NativeWriter? {
+    /** Reads the [instructions], which takes seconds. In one go, because every part would fill its last step badly. */
+    fun writer(instructions: String): NativeWriter {
         val session = nativeOpenSession(handle)
         if (session == 0L) throw WriterException("Couldn't start the model")
         val writer = NativeWriter(session).also(writers::add)
-        for (part in instructions) {
-            if (!wanted()) {
-                writers -= writer
-                writer.close()
-                return null
-            }
-            writer.read(part)
-        }
+        writer.read(instructions)
         writer.markStart()
         return writer
     }

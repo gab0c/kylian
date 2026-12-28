@@ -154,6 +154,8 @@ object Edits {
         val cue = Cues.last(gone) ?: return false
         val before = gone.take(cue.first).filterNot(Fillers::isFiller)
         if (before.isEmpty() || before.size > LONGEST_CORRECTED) return false
+        // "I'm sorry, but I don't agree"
+        if (gone[cue.first].key == "sorry" && before.last().key in APOLOGETIC) return false
         val after = gone.drop(cue.last + 1).filterNot(Fillers::isFiller)
         // "Maple Street, sorry, Maple Avenue" only says "Maple" once in the end.
         val left = (came + all.take(old.first).takeLast(NEARBY_WORDS)).map(Token::key)
@@ -252,6 +254,8 @@ object Edits {
     private val EMPTY_OPENERS = phrases("well, so, i mean, oh")
     private val EMPHATIC = words("very really so no yes yeah bye ha much way far many long never more again")
     private val SUBJECTS = words("i im ive ill you youre he hes she shes it its we were well they theyre the a my your that this there")
+    private val APOLOGETIC = words("im am so very really were was be feel")
+
     /** Nobody ends a sentence like this. */
     internal val UNFINISHED = words(
         "a an the to of in on at for from with by and or but if that this my your our his her their is are was were be " +

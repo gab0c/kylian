@@ -11,8 +11,10 @@ import android.os.SystemClock
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.Writer
 import com.kylian.dictation.cleanup.CleanupModel
+import com.kylian.dictation.local.readAhead
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -67,14 +69,12 @@ class PhoneWriter(private val context: Context, private val scope: CoroutineScop
         val current = connect()
         try {
             val service = current.service.await()
-            val ready = current.cleanupReady ?: CompletableDeferred<String?>().also {
+            // Null can also mean that it made way for AI Compose, so ask again.
+            val ready = current.cleanupReady?.takeUnless { it.isCompleted && it.await() == null } ?: CompletableDeferred<String?>().also {
                 service.prepareCleanup(callback(it) {})
                 current.cleanupReady = it
             }
-            if (ready.await() == null) {
-                current.cleanupReady = null
-                throw ApiException("cleanup_failed", "The model on this phone didn't load")
-            }
+            if (ready.await() == null) throw ApiException("cleanup_failed", "The model on this phone didn't load")
         } catch (_: RemoteException) {
             throw ApiException("cleanup_failed", "The model on this phone stopped")
         } finally {
@@ -135,7 +135,8 @@ class PhoneWriter(private val context: Context, private val scope: CoroutineScop
             it,
             Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
         )
-        if (!started) end(it)
+        // The process for the model takes half a second to start. This is done by then.
+        if (started) scope.launch(Dispatchers.IO) { WriterFiles.model(context).readAhead(START_BYTES) } else end(it)
     }
 
     private fun end(ended: Connection) {
@@ -168,5 +169,11 @@ class PhoneWriter(private val context: Context, private val scope: CoroutineScop
     private companion object {
         const val IDLE_MS = 15L * 60 * 1_000
         const val LATE_MS = 5_000L
+
+        /**
+         * The model reads this much from the start of its file, and then only a few words here and there. Its
+         * cache is much larger, and reading that too would keep the storage busy while Parakeet loads.
+         */
+        const val START_BYTES = 176L shl 20
     }
 }

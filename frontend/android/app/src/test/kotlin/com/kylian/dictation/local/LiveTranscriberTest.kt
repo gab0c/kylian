@@ -191,11 +191,25 @@ class LiveTranscriberTest {
         val decoder = SlowToneDecoder()
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         val job = transcribing(decoder, channel)
-        speak(channel, concat(silence(400), tone(300, 2_000), silence(120), tone(300, 3_000), silence(400))).join()
+        val before = concat(silence(400), tone(300, 1_000), silence(600))
+        speak(channel, concat(before, tone(300, 2_000), silence(120), tone(300, 3_000), silence(400))).join()
         channel.close()
-        assertEquals("w2000 w3000.", job.await())
+        assertEquals("w1000 w2000 w3000.", job.await())
         assertEquals(1, decoder.dropped)
-        assertEquals(2, decoder.passes)
+        assertEquals(3, decoder.passes)
+    }
+
+    @Test
+    fun showsTheFirstWordsSoon() = runTest {
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val shown = mutableListOf<Long>()
+        val job = transcribing(SlowToneDecoder(), channel, onText = { shown += testScheduler.currentTime })
+        speak(channel, concat(silence(400), tone(3_000, 2_000), silence(400))).join()
+        channel.close()
+        job.await()
+        // Half a second of speech, and the 300 ms that a pass takes. The next ones wait for more to listen to.
+        assertTrue("$shown", shown[0] in 1_200..1_300)
+        assertTrue("$shown", shown[1] - shown[0] >= 700)
     }
 
     @Test
@@ -224,8 +238,10 @@ class LiveTranscriberTest {
         }
     }
 
-    /** Eight words with short gaps, then one the engine mishears without enough context. */
+    /** A word, eight more with short gaps, then one the engine mishears without enough context. */
     private fun sentence() = concat(
+        silence(400),
+        tone(300, 10_000),
         silence(400),
         *(1..8).flatMap { listOf(tone(300, (it * 1_000).toShort()), silence(120)) }.toTypedArray(),
         tone(300, 9_000),
@@ -254,7 +270,7 @@ class LiveTranscriberTest {
         val job = transcribing(shortSighted(calls), channel, userDone, shown::add)
         speak(channel, concat(sentence(), silence(1_500))).join()
         userDone.complete(0)
-        assertEquals("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 w9000.", job.await())
+        assertEquals("w10000 w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 w9000.", job.await())
         assertTrue("The quick pass comes first: $shown", shown.any { it.endsWith("w8000 poll.") })
     }
 
@@ -268,7 +284,7 @@ class LiveTranscriberTest {
         withTimeout(10_000) { while (shown.none { it.endsWith("w8000 poll.") }) delay(10) }
         val tapped = testScheduler.currentTime
         userDone.complete(0)
-        assertEquals("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 poll.", job.await())
+        assertEquals("w10000 w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 poll.", job.await())
         assertEquals(tapped, testScheduler.currentTime)
         speaker.cancel()
     }
@@ -307,7 +323,7 @@ class LiveTranscriberTest {
         val job = transcribing(decoder, channel, userDone, shown::add)
         speak(channel, concat(sentence(), silence(1_500))).join()
         userDone.complete(0)
-        assertEquals("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 w9000.", job.await())
+        assertEquals("w10000 w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000 w9000.", job.await())
         assertEquals("The check did run", 1, forgetful)
     }
 

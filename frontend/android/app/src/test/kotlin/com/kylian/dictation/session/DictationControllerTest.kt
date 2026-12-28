@@ -139,11 +139,13 @@ class DictationControllerTest {
 
     /** Hands over [spokenMs] of audio at once, then waits for the controller to stop it. */
     private class FakeCapture(var spokenMs: Long = 3_000, var peak: Int = 9_000) : AudioCapture {
+        @Volatile var started = false
         @Volatile var stopped = false
 
         /** Keeps recording after Done until told to stop at once, like a very long tail. */
         var endlessTail = false
         override fun record(buffer: PcmBuffer, listener: CaptureListener, control: () -> CaptureControl): Int {
+            started = true
             val bytes = (spokenMs * AudioFormat.BYTES_PER_SECOND / 1_000).toInt()
             buffer.append(ByteArray(bytes), bytes)
             listener.onLive()
@@ -208,6 +210,18 @@ class DictationControllerTest {
         assertEquals(listOf("job" to DeliveryOutcome.INSERTED), f.backend.delivered)
         assertEquals(1, f.backend.attempts)
         assertTrue(f.clipboard.isEmpty())
+    }
+
+    @Test
+    fun listensAndLoadsWhileTheKeyboardIsStillDrawingItself() = dictationTest { f ->
+        val cleaner = FakeCleaner { it }.also { f.cleaner = it }
+        f.usePhone()
+        f.listen()
+        // Nothing has run on the main thread since.
+        assertEquals(1, cleaner.prepared)
+        repeat(2_000) { if (!f.capture.started) Thread.sleep(1) }
+        assertTrue(f.capture.started)
+        f.controller.cancel()
     }
 
     @Test

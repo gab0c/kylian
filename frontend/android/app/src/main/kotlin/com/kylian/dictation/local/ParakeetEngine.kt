@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -162,6 +163,7 @@ class ParakeetEngine(
         if (loadedHandle != 0L && loadedPath == path) return loadedHandle
         unloadOnExecutor()
         if (!file.isFile) throw ModelNotReadyException()
+        thread(name = "kylian-read-ahead", isDaemon = true) { file.readAhead() }
         val handle = bridge.init(path)
         if (handle == 0L) throw EngineException("Couldn’t load the speech model")
         loadedPath = path

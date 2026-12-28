@@ -22,6 +22,7 @@ import com.kylian.dictation.audio.PcmBuffer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -140,7 +141,8 @@ class DictationController(
         mutableMeter.value = Meter()
         mutablePreview.value = ""
         mutableState.value = DictationState.Listening(mode)
-        next.job = scope.launch { recordAndDeliver(next) }
+        // At once, and not when the keyboard has drawn itself: people start to talk as soon as they have tapped.
+        next.job = scope.launch(start = CoroutineStart.UNDISPATCHED) { recordAndDeliver(next) }
         checkWriter(next)
         checkCleanup(next)
     }
@@ -324,9 +326,7 @@ class DictationController(
     private fun fieldOf(current: Session) = target?.takeIf { it.focus != null && it.focus === current.focus }
 
     private suspend fun recordAndDeliver(current: Session) = supervisorScope {
-        // Uploading alongside the recording means only the transcription is left to wait for.
-        val streamed = async { send(current) }
-        val recorded = async {
+        val recorded = async(start = CoroutineStart.UNDISPATCHED) {
             try {
                 withContext(captureDispatcher) {
                     capture.record(current.audio, listenerFor(current)) {
@@ -337,6 +337,8 @@ class DictationController(
                 current.audio.close()
             }
         }
+        // Uploading alongside the recording means only the transcription is left to wait for.
+        val streamed = async { send(current) }
         select {
             recorded.onJoin {}
             streamed.onJoin {}

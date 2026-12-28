@@ -3,6 +3,7 @@
 #include "engine.h"
 
 #include <condition_variable>
+#include <iterator>
 #include <mutex>
 #include <string>
 
@@ -12,6 +13,9 @@
 namespace {
 
 constexpr const char * kStart = "start";
+
+// The model can also read 1024 tokens at once, but nothing here is that long, and loading it takes time.
+constexpr const char * kParts[] = {"prefill_128", "decode", "verify"};
 
 /** What the runtime has written, on its own thread, and the caller has not picked up yet. */
 struct Stream {
@@ -54,6 +58,7 @@ LiteRtLmEngine * create_engine(const char * model, const char * cache, int token
         ok(litert_lm_engine_settings_set_max_num_tokens(settings, tokens)) &&
         ok(litert_lm_engine_settings_set_num_threads(settings, threads)) &&
         ok(litert_lm_engine_settings_set_cache_dir(settings, cache)) &&
+        ok(litert_lm_engine_settings_set_selected_signatures(settings, kParts, std::size(kParts))) &&
         ok(litert_lm_speculative_decoding_config_create(&speculation)) &&
         ok(litert_lm_speculative_decoding_config_set_mode(speculation, kLiteRtLmSpeculativeDecodingModeOn)) &&
         ok(litert_lm_engine_settings_set_speculative_decoding_config(settings, speculation));

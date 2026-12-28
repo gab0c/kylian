@@ -38,6 +38,8 @@ class EditsTest {
         refuses("I finished the report. No, I can't come on Friday.", "I can't come on Friday.")
         refuses("I think we'll go to the beach.", "I think we'll go.")
         refuses("I have no time, sorry, maybe tomorrow.", "Maybe tomorrow.")
+        refuses("I'm sorry, but I don't agree.", "I don't agree.")
+        refuses("I am so sorry, I can't make it today.", "I can't make it today.")
         refuses("We could go to the beach. Scratch that, it's going to rain.", "We could go to the beach. It's going to rain.")
     }
 

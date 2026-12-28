@@ -48,6 +48,9 @@ object LiveTranscriber {
     /** Speech without a pause is transcribed this often, so little is left to do at the end. */
     private const val MAX_WAIT_SLICES = 45
 
+    /** The very first pass comes sooner, because the first words show that Kylian hears the user. */
+    private const val FIRST_WAIT_SLICES = 25
+
     /**
      * No pass has more new speech than 20 seconds. The time for a pass grows faster than its length: 10
      * seconds take 2 on a Pixel 7 Pro, but 165 seconds take 92.
@@ -358,7 +361,7 @@ object LiveTranscriber {
         private fun newSpeechPass(): Pass? {
             val (first, last) = unheardPart() ?: return null
             val paused = (levelCount - 1 - last) >= EARLY_SLICES
-            val overdue = (levelCount - first) >= MAX_WAIT_SLICES
+            val overdue = (levelCount - first) >= if (heard == 0) FIRST_WAIT_SLICES else MAX_WAIT_SLICES
             return when {
                 paused -> buildPass(first, last, early = true, QUICK)
                 overdue -> buildPass(first, last, early = false, THOROUGH)

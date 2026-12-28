@@ -184,8 +184,9 @@ class WriterService : Service() {
             model = it
             modelSize = size
         }
-        val instructions = WriterPrompt.parts(task.instructions, READ_CHARS)
-        return writers[task] ?: loaded.writer(instructions) { task == Task.COMPOSE || !composeWaits }?.also { writers[task] = it }
+        writers[task]?.let { return it }
+        if (task == Task.CLEANUP && composeWaits) return null
+        return loaded.writer(task.instructions).also { writers[task] = it }
     }
 
     private fun unload() {
