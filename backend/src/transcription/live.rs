@@ -9,7 +9,13 @@
 //! stop an engine puts after whatever it heard last. Joining before the edge drops both. Without
 //! such a point, the pass is repeated with more context, which covers a short dictation as a whole.
 
-use std::{future::Future, ops::Range, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    ops::{Range, RangeInclusive},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use tokio::{
@@ -40,6 +46,11 @@ const MIN_CONTRAST_DB: f32 = 12.0;
 
 /// Speech without a pause is transcribed this often.
 const MAX_WAIT_SLICES: usize = 4 * 50;
+/// No pass has more new speech than 20 seconds, because the time for a pass grows faster than its
+/// length. On a phone, 10 seconds took 2 seconds, and 165 seconds took 92.
+const MAX_PASS_SLICES: usize = 20 * 50;
+/// If nothing stands out as speech, everything counts as speech, in parts of this length.
+const NOISY_SLICES: usize = 10 * 50;
 /// How far a pass reaches back into earlier text at first, in hundredths of a second.
 const OVERLAP_CS: usize = 150;
 /// The start of a pass moves back by up to this much more to fall into a gap between words.
@@ -374,6 +385,15 @@ impl Dictation {
         }
     }
 
+    /// First and last slice of what the next pass should cover.
+    fn unheard_part(&self) -> Option<(usize, usize)> {
+        if self.threshold().is_some() {
+            return self.unheard_speech(self.heard);
+        }
+        let first = self.heard / SLICE;
+        (self.levels.len() >= first + NOISY_SLICES).then(|| (first, self.levels.len() - 1))
+    }
+
     /// First and last slice of speech after a sample, if it clearly is speech.
     fn unheard_speech(&self, sample: usize) -> Option<(usize, usize)> {
         self.speech_from(sample, self.threshold()?)
@@ -384,7 +404,7 @@ impl Dictation {
         if self.extra.is_some() {
             return self.extra.clone();
         }
-        let (first, last) = self.unheard_speech(self.heard)?;
+        let (first, last) = self.unheard_part()?;
         let paused = self.levels.len() - 1 - last >= PAUSE_SLICES;
         let overdue = self.levels.len() - first >= MAX_WAIT_SLICES;
         (paused || overdue).then(|| self.pass(first, last))
@@ -403,8 +423,17 @@ impl Dictation {
             .map(|(first, last)| self.pass(first, last))
             // Better to transcribe background noise than to drop speech that was hard to detect.
             .or_else(|| {
+                let first = self.heard / SLICE;
+                if self.levels.len() > first + MAX_PASS_SLICES {
+                    return Some(self.pass(first, self.levels.len() - 1));
+                }
+                let start = if self.heard == 0 {
+                    0
+                } else {
+                    self.overlap_start(self.heard)
+                };
                 (self.samples.len() > self.heard).then_some(Pass {
-                    audio: 0..self.samples.len(),
+                    audio: start..self.samples.len(),
                     heard: self.samples.len(),
                     purpose: Purpose::NewSpeech { tight: None },
                 })
@@ -413,6 +442,12 @@ impl Dictation {
 
     /// Covers the unheard speech between two slices, and enough earlier speech to join the texts.
     fn pass(&self, first: usize, last: usize) -> Pass {
+        let last = if last - first > MAX_PASS_SLICES {
+            // Cut where it is quiet, so that no word is cut in half.
+            self.quietest_slice(first + MAX_PASS_SLICES * 3 / 4..=first + MAX_PASS_SLICES)
+        } else {
+            last
+        };
         let end = ((last + 1 + MARGIN_SLICES) * SLICE).min(self.samples.len());
         let fresh = first.saturating_sub(MARGIN_SLICES) * SLICE;
         let lone = self.heard == 0 && last - first < MAX_LONE_SLICES;
@@ -456,12 +491,18 @@ impl Dictation {
         // The widest gap between words in the search range, so that no word is cut in half. Of a
         // long silence only the part in that range counts.
         let earliest = target.saturating_sub(GAP_SEARCH_CS);
-        (1..self.tokens.len())
-            .filter(|&index| self.tokens[index].is_word_start())
-            .map(|index| self.tokens[index - 1].end_cs..self.tokens[index].start_cs)
+        let gaps = || {
+            (1..self.tokens.len())
+                .filter(|&index| self.tokens[index].is_word_start())
+                .map(|index| self.tokens[index - 1].end_cs..self.tokens[index].start_cs)
+        };
+        gaps()
             .filter(|gap| gap.start <= target && gap.end >= earliest)
             .map(|gap| gap.start.max(earliest)..gap.end)
             .max_by_key(|gap| gap.len())
+            // A drawn-out word can fill the whole range. The pass then starts right before it, because
+            // starting over from the beginning can take minutes in a long dictation.
+            .or_else(|| gaps().rfind(|gap| gap.end < earliest))
             .map_or(beginning, |gap| self.quietest(gap).max(beginning))
     }
 
@@ -497,10 +538,14 @@ impl Dictation {
     fn quietest(&self, gap: Range<usize>) -> usize {
         let from = to_sample(gap.start) / SLICE;
         let to = (to_sample(gap.end) / SLICE).min(self.levels.len() - 1);
-        (from..=to)
+        self.quietest_slice(from..=to) * SLICE
+    }
+
+    fn quietest_slice(&self, slices: RangeInclusive<usize>) -> usize {
+        let first = *slices.start();
+        slices
             .min_by(|a, b| self.levels[*a].total_cmp(&self.levels[*b]))
-            .unwrap_or(from)
-            * SLICE
+            .unwrap_or(first)
     }
 
     /// Joins the text of a pass to the earlier text, or arranges for a pass with more context.
@@ -1429,9 +1474,62 @@ mod tests {
         assert_eq!(words, 9 * 220 + 3);
         let passes = decoder.passes.lock().unwrap();
         assert!(
-            passes[1..].iter().all(|&length| length < 40 * SAMPLE_RATE),
+            passes.iter().all(|&length| length < 45 * SAMPLE_RATE),
             "{passes:?}"
         );
+    }
+
+    /// Whatever was said before, a pass only repeats a few seconds of it.
+    #[test]
+    fn a_drawn_out_word_does_not_start_the_whole_dictation_over() {
+        let mut dictation = Dictation::default();
+        dictation.push(&quiet(400));
+        for _ in 0..60 {
+            dictation.push(&say(1..=3));
+        }
+        let word = |text: &str, start_cs: usize, end_cs: usize| Token {
+            text: format!(" {text}"),
+            start_cs,
+            end_cs,
+            probability: 1.0,
+        };
+        // Without a gap between the words, as in fluent speech.
+        dictation.tokens = (0..226)
+            .map(|index| word("word", 40 + index * 30, 70 + index * 30))
+            .collect();
+        dictation.tokens.push(word("sooo", 6_820, 7_240));
+        dictation.heard = 7_240 * SAMPLE_RATE / 100;
+        dictation.push(&say(1..=3));
+        dictation.push(&quiet(400));
+        let pass = dictation.next_pass().unwrap();
+        assert!(pass.audio.len() < 7 * SAMPLE_RATE, "{pass:?}");
+    }
+
+    /// As when the computer was busy with something else.
+    #[tokio::test]
+    async fn a_backlog_is_worked_off_in_parts() {
+        let decoder = Arc::new(ToneDecoder::default());
+        let live = LiveTranscription::start(decoder.clone(), |text| text);
+        live.push([quiet(400), say(1..=9).repeat(25), quiet(400)].concat());
+        let words = live.finish().await.unwrap();
+        assert_eq!(words.split_whitespace().count(), 9 * 25, "{words}");
+        let passes = decoder.passes.lock().unwrap();
+        assert!(passes.len() >= 5, "{passes:?}");
+        assert!(passes.iter().all(|&length| length < 26 * SAMPLE_RATE));
+    }
+
+    /// In a noisy place nothing stands out as speech. The text still grows while the user is talking.
+    #[tokio::test]
+    async fn a_long_dictation_that_does_not_stand_out_is_transcribed_in_parts() {
+        let decoder = Arc::new(ToneDecoder::default());
+        let loud = |milliseconds: usize| vec![900; ms(milliseconds)];
+        let word = |word: i16| [vec![word * 1_000; ms(300)], loud(100)].concat();
+        let audio = [(1..=3).flat_map(word).collect::<Vec<_>>().repeat(50)];
+        let (text, passes_while_talking) = dictate(&decoder, &audio).await;
+        assert_eq!(text.unwrap().split_whitespace().count(), 150);
+        assert!(passes_while_talking >= 5, "{passes_while_talking}");
+        let passes = decoder.passes.lock().unwrap();
+        assert!(passes.iter().all(|&length| length < 26 * SAMPLE_RATE));
     }
 
     #[tokio::test(start_paused = true)]
