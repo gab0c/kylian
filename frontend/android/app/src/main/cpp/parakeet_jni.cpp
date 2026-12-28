@@ -88,13 +88,20 @@ void throw_runtime(JNIEnv * env, const char * message) {
 
 extern "C" enum ggml_status __real_ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
 
+// The encoder is one large graph. After it come small ones, several for every word.
+constexpr int kSmallGraph = 200;
+
 // parakeet_full() looks at its abort callback only between graphs, and the encoder is one graph that
 // takes nearly all the time. Handing the callback to the CPU backend stops it within one operation.
+// The small graphs run on this thread alone, because starting a second one takes longer than it helps.
 extern "C" enum ggml_status __wrap_ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
     for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
         ggml_backend_t backend = ggml_backend_sched_get_backend(sched, i);
         if (ggml_backend_is_cpu(backend)) {
             ggml_backend_cpu_set_abort_callback(backend, t_abort_flag != nullptr ? check_abort : nullptr, t_abort_flag);
+            if (ggml_graph_n_nodes(graph) < kSmallGraph) {
+                ggml_backend_cpu_set_n_threads(backend, 1);
+            }
         }
     }
     return __real_ggml_backend_sched_graph_compute(sched, graph);

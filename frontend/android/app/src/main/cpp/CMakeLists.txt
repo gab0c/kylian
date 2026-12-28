@@ -49,6 +49,25 @@ else()
     FetchContent_MakeAvailable(whisper_cpp)
 endif()
 
+# The library stores its matrices in a layout that multiplies quickly, except those that its table lists for a
+# convolution. The table is wrong about two in every layer, which are only ever multiplied. The fast layout saves about
+# a tenth of a pass. It adds up in another order, so the last digit can differ, but not how good the text is: there were
+# 180 instead of 179 word errors in 8,868 words. The library's folder can be someone's own checkout, so this compiles a
+# corrected copy instead of changing it.
+get_target_property(PARAKEET_FROM parakeet SOURCE_DIR)
+set(PARAKEET_COPY "${CMAKE_CURRENT_BINARY_DIR}/parakeet")
+file(READ "${PARAKEET_FROM}/parakeet-arch.h" PARAKEET_TABLE)
+set(PARAKEET_MISTAKE "(PARAKEET_TENSOR_ENC_CONV_PW[12]_WEIGHT, *)GGML_OP_IM2COL")
+string(REGEX MATCHALL "${PARAKEET_MISTAKE}" PARAKEET_MISTAKES "${PARAKEET_TABLE}")
+list(LENGTH PARAKEET_MISTAKES PARAKEET_MISTAKE_COUNT)
+if(NOT PARAKEET_MISTAKE_COUNT EQUAL 2)
+    message(FATAL_ERROR "parakeet-arch.h has changed. Remove this if it lists pointwise_conv1 and 2 for GGML_OP_MUL_MAT by now.")
+endif()
+string(REGEX REPLACE "${PARAKEET_MISTAKE}" "\\1GGML_OP_MUL_MAT" PARAKEET_TABLE "${PARAKEET_TABLE}")
+file(CONFIGURE OUTPUT "${PARAKEET_COPY}/parakeet-arch.h" CONTENT "${PARAKEET_TABLE}" @ONLY)
+configure_file("${PARAKEET_FROM}/parakeet.cpp" "${PARAKEET_COPY}/parakeet.cpp" COPYONLY)
+set_target_properties(parakeet PROPERTIES SOURCES "${PARAKEET_COPY}/parakeet.cpp")
+
 add_library(kylian_parakeet SHARED parakeet_jni.cpp parakeet_loader.cpp)
 
 target_link_libraries(kylian_parakeet PRIVATE parakeet log)
