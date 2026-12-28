@@ -46,6 +46,12 @@ const MIN_CONTRAST_DB: f32 = 12.0;
 
 /// Speech without a pause is transcribed this often.
 const MAX_WAIT_SLICES: usize = 4 * 50;
+/// In between, a glimpse at the latest words keeps the preview up to date. The first one comes sooner,
+/// because the first words show the user that Kylian hears them.
+const GLIMPSE_SLICES: usize = 2 * 50;
+const FIRST_GLIMPSE_SLICES: usize = 25;
+/// Speech that stopped this long ago may be a pause, which calls for a real pass instead.
+const TALKING_SLICES: usize = 3;
 /// No pass has more new speech than 20 seconds, because the time for a pass grows faster than its
 /// length. On a phone, 10 seconds took 2 seconds, and 165 seconds took 92.
 const MAX_PASS_SLICES: usize = 20 * 50;
@@ -89,8 +95,8 @@ pub struct Token {
 /// Turns 16 kHz mono samples into text.
 #[async_trait]
 pub trait SpeechDecoder: Send + Sync {
-    /// Gets ready for the next call to `decode` in the background.
-    fn warm_up(&self);
+    /// Gets ready for the next `count` calls to `decode` in the background.
+    fn warm_up(&self, count: usize);
     /// Dropping the future stops the work.
     async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError>;
 }
@@ -115,7 +121,9 @@ impl LiveTranscription {
             audio: Some(sender),
             previews: preview_rx,
             task: tokio::spawn(async move {
-                let text = transcribe(decoder, receiver, |partial| {
+                // `LiveTranscription` itself holds one receiver.
+                let is_watched = || preview_tx.receiver_count() > 1;
+                let text = transcribe(decoder, receiver, is_watched, |partial| {
                     let polished = polish(partial);
                     if !polished.is_empty() {
                         preview_tx.send_if_modified(|current| {
@@ -176,6 +184,7 @@ struct Running {
 async fn transcribe(
     decoder: Arc<dyn SpeechDecoder>,
     mut audio: mpsc::UnboundedReceiver<Vec<i16>>,
+    is_watched: impl Fn() -> bool,
     mut on_partial: impl FnMut(String),
 ) -> Result<String, TranscriptionError> {
     let start = |dictation: &Dictation, pass: Pass| {
@@ -188,7 +197,7 @@ async fn transcribe(
         }
     };
 
-    decoder.warm_up();
+    decoder.warm_up(1);
     let mut dictation = Dictation::default();
     let mut running: Option<Running> = None;
     // Time taken per unit of work, to judge at the end what is quicker.
@@ -205,23 +214,40 @@ async fn transcribe(
             {
                 if let Some(done) = running.take() {
                     pace = done.started.elapsed().as_secs_f64() / done.pass.work();
-                    dictation.accept(&done.pass, done.pass.usable(tokens)?);
-                    on_partial(dictation.text());
+                    let tokens = done.pass.usable(tokens)?;
+                    if done.pass.is_glimpse() {
+                        on_partial(dictation.text_with_glimpse(&done.pass, tokens));
+                    } else {
+                        dictation.accept(&done.pass, tokens);
+                        on_partial(dictation.text());
+                    }
                 }
             }
         }
-        if running.is_none() {
+        // A glimpse makes way for every pass.
+        if running
+            .as_ref()
+            .is_none_or(|running| running.pass.is_glimpse())
+        {
             // No second opinion starts once the user is done.
             let wanted = |pass: &Pass| pass.purpose != Purpose::SecondOpinion || !audio.is_closed();
-            let next = dictation.next_pass().filter(wanted);
-            running = next.map(|pass| start(&dictation, pass));
+            let mut next = dictation.next_pass().filter(wanted);
+            if next.is_none() && running.is_none() && is_watched() {
+                next = dictation.next_glimpse();
+            }
+            if let Some(pass) = next {
+                running = Some(start(&dictation, pass));
+            }
         }
         // Another pass will follow only if the user goes on. Until then, leave the CPU to this one.
         let covered = running
             .as_ref()
+            .filter(|running| !running.pass.is_glimpse())
             .map_or(dictation.heard, |running| running.pass.heard);
         if dictation.unheard_speech(covered).is_some() {
-            decoder.warm_up();
+            // A pass can replace a glimpse at any time, and must not have to wait until it can start.
+            let glimpse_possible = running.is_none() && is_watched();
+            decoder.warm_up(if glimpse_possible { 2 } else { 1 });
         }
     }
 
@@ -234,7 +260,7 @@ async fn transcribe(
         let unwanted = match pass.purpose {
             Purpose::NewSpeech { .. } => dictation.speech_after(pass.heard) && remaining > saved,
             Purpose::Opening => false,
-            Purpose::SecondOpinion => true,
+            Purpose::SecondOpinion | Purpose::Glimpse => true,
         };
         if unwanted {
             running = None;
@@ -278,12 +304,28 @@ enum Purpose {
     Opening,
     /// Listens again to a single word.
     SecondOpinion,
+    /// Only shows the latest words early. The text does not come from here.
+    Glimpse,
 }
 
 impl Pass {
+    fn is_glimpse(&self) -> bool {
+        self.purpose == Purpose::Glimpse
+    }
+
     /// Seconds of audio, and about as much on top as every pass costs regardless of its length.
     fn work(&self) -> f64 {
         self.audio.len() as f64 / SAMPLE_RATE as f64 + 0.5
+    }
+
+    /// Counts the times of its tokens from the start of the dictation, and returns by how much they moved.
+    fn in_dictation(&self, mut tokens: Vec<Token>) -> (usize, Vec<Token>) {
+        let offset = self.audio.start * 100 / SAMPLE_RATE;
+        for token in &mut tokens {
+            token.start_cs += offset;
+            token.end_cs += offset;
+        }
+        (offset, tokens)
     }
 
     /// The result of the pass. One that only improves the text must not cost the user that text.
@@ -293,7 +335,9 @@ impl Pass {
     ) -> Result<Vec<Token>, TranscriptionError> {
         match self.purpose {
             Purpose::NewSpeech { .. } => tokens,
-            Purpose::Opening | Purpose::SecondOpinion => Ok(tokens.unwrap_or_default()),
+            Purpose::Opening | Purpose::SecondOpinion | Purpose::Glimpse => {
+                Ok(tokens.unwrap_or_default())
+            }
         }
     }
 }
@@ -313,6 +357,8 @@ struct Dictation {
     extra: Option<Pass>,
     /// How often the latest passes could not be joined. Each time quadruples the overlap.
     retries: u32,
+    /// The slice at which the latest glimpse started, or zero as long as none has found a word.
+    glimpsed: usize,
 }
 
 impl Dictation {
@@ -408,6 +454,25 @@ impl Dictation {
         let paused = self.levels.len() - 1 - last >= PAUSE_SLICES;
         let overdue = self.levels.len() - first >= MAX_WAIT_SLICES;
         (paused || overdue).then(|| self.pass(first, last))
+    }
+
+    /// A look at the words since the last pass, if the user goes on talking and it is time for one.
+    fn next_glimpse(&mut self) -> Option<Pass> {
+        let (first, last) = self.unheard_speech(self.heard)?;
+        let now = self.levels.len();
+        let wait = if self.heard == 0 && self.glimpsed == 0 {
+            FIRST_GLIMPSE_SLICES
+        } else {
+            GLIMPSE_SLICES
+        };
+        if now - first.max(self.glimpsed) < wait || now - last > TALKING_SLICES {
+            return None;
+        }
+        self.glimpsed = now;
+        Some(Pass {
+            purpose: Purpose::Glimpse,
+            ..self.pass(first, last)
+        })
     }
 
     /// The pass needed once all audio has arrived, if the text does not cover everything yet.
@@ -549,12 +614,8 @@ impl Dictation {
     }
 
     /// Joins the text of a pass to the earlier text, or arranges for a pass with more context.
-    fn accept(&mut self, pass: &Pass, mut tokens: Vec<Token>) {
-        let offset = pass.audio.start * 100 / SAMPLE_RATE;
-        for token in &mut tokens {
-            token.start_cs += offset;
-            token.end_cs += offset;
-        }
+    fn accept(&mut self, pass: &Pass, tokens: Vec<Token>) {
+        let (offset, mut tokens) = pass.in_dictation(tokens);
         let extra = self.extra.take();
         let tight = match &pass.purpose {
             Purpose::NewSpeech { tight } => tight.clone(),
@@ -569,6 +630,7 @@ impl Dictation {
                 }
                 return;
             }
+            Purpose::Glimpse => return,
         };
         let first_words = self.tokens.is_empty();
         let whole = pass.audio.start <= self.beginning();
@@ -638,6 +700,20 @@ impl Dictation {
         }
     }
 
+    /// The text so far and what a glimpse heard after it.
+    fn text_with_glimpse(&mut self, pass: &Pass, tokens: Vec<Token>) -> String {
+        if self.tokens.is_empty() && tokens.is_empty() {
+            // It may have caught only half a word.
+            self.glimpsed = 0;
+        }
+        let (offset, tokens) = pass.in_dictation(tokens);
+        let whole = pass.audio.start <= self.beginning();
+        let (keep, skip) = self
+            .splice(&tokens, offset, whole)
+            .unwrap_or((self.tokens.len(), tokens.len()));
+        text(self.tokens[..keep].iter().chain(&tokens[skip..]))
+    }
+
     fn silent_before(&self, token: usize) -> bool {
         let (Some(next), Some(before)) = (self.tokens.get(token), token.checked_sub(1)) else {
             return false;
@@ -646,13 +722,13 @@ impl Dictation {
     }
 
     fn text(&self) -> String {
-        let text: String = self
-            .tokens
-            .iter()
-            .map(|token| token.text.as_str())
-            .collect();
-        text.trim().to_string()
+        text(self.tokens.iter())
     }
+}
+
+fn text<'a>(tokens: impl Iterator<Item = &'a Token>) -> String {
+    let text: String = tokens.map(|token| token.text.as_str()).collect();
+    text.trim().to_string()
 }
 
 impl Token {
@@ -813,7 +889,7 @@ mod tests {
 
     #[async_trait]
     impl SpeechDecoder for ToneDecoder {
-        fn warm_up(&self) {}
+        fn warm_up(&self, _: usize) {}
 
         async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
             let mut passes = self.passes.lock().unwrap();
@@ -926,7 +1002,7 @@ mod tests {
 
     #[async_trait]
     impl SpeechDecoder for Doubtful {
-        fn warm_up(&self) {}
+        fn warm_up(&self, _: usize) {}
 
         async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
             self.passes.lock().unwrap().push(samples.len());
@@ -1295,7 +1371,7 @@ mod tests {
 
     #[async_trait]
     impl SpeechDecoder for Scripted {
-        fn warm_up(&self) {}
+        fn warm_up(&self, _: usize) {}
 
         async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
             let mut tokens = self.tones.decode(samples).await?;
@@ -1415,7 +1491,7 @@ mod tests {
 
     #[async_trait]
     impl SpeechDecoder for Slow {
-        fn warm_up(&self) {}
+        fn warm_up(&self, _: usize) {}
 
         async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
             let time = Duration::from_millis(100 + samples.len() as u64 / 80);
@@ -1540,6 +1616,62 @@ mod tests {
         live.end_audio();
         tokio::time::sleep(super::MAX_SILENT_CONNECTION * 2).await;
         assert_eq!(live.finish().await.unwrap(), "w1 w2 w3.");
+    }
+
+    #[tokio::test]
+    async fn glimpses_fill_the_preview_but_not_the_text() {
+        // Nearly four seconds without a pause.
+        let audio = [quiet(400), say(1..=9), quiet(400)];
+        let unsteady = || {
+            Arc::new(ToneDecoder {
+                unsteady: true,
+                ..ToneDecoder::default()
+            })
+        };
+        let decoder = unsteady();
+        let live = LiveTranscription::start(decoder.clone(), |text| text);
+        let mut previews = live.previews();
+        let mut shown = Vec::new();
+        for (index, samples) in audio.concat().chunks(ms(100)).enumerate() {
+            live.push(samples.to_vec());
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            if previews.has_changed().unwrap() {
+                shown.push((index, previews.borrow_and_update().clone()));
+            }
+        }
+        assert_eq!(shown[0], (8, "w11 w21.".to_string()));
+        assert_eq!(shown[1], (28, "w12 w22 w32 w42 w52 w62 w72.".to_string()));
+        // Every pass hears something else, so all words come from the same one, which is the last.
+        let last = decoder.passes.lock().unwrap().len();
+        let text: Vec<_> = (1..=9).map(|word| format!("w{word}{last}")).collect();
+        assert_eq!(live.finish().await.unwrap(), text.join(" ") + ".");
+
+        // Without anyone to show it to, there is only that pass.
+        let decoder = unsteady();
+        dictate(&decoder, &audio).await.0.unwrap();
+        assert_eq!(decoder.passes.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_glimpse_does_not_keep_the_user_waiting() {
+        let decoder = Arc::new(Doubtful {
+            time: Duration::from_secs(1),
+            ..Doubtful::new(0.9)
+        });
+        let live = LiveTranscription::start(decoder.clone(), |text| text);
+        let _previews = live.previews();
+        // The glimpse starts after half a second of speech, and the pass 160 ms after the last word.
+        let audio = [quiet(400), sound(600, 9_000), quiet(200)].concat();
+        for samples in audio.chunks(ms(20)) {
+            live.push(samples.to_vec());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(decoder.passes.lock().unwrap().len(), 2);
+        let done = tokio::time::Instant::now();
+        assert_eq!(live.finish().await.unwrap(), "yaks");
+        assert!(done.elapsed() <= Duration::from_secs(1));
     }
 
     #[tokio::test(start_paused = true)]

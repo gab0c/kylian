@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     path::Path,
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -95,7 +96,7 @@ impl TranscriptionEngine for ParakeetCliTranscriptionEngine {
         let slot = self.live_slot.clone().try_acquire_owned().ok()?;
         let decoder = WarmParakeet {
             config: self.config.clone(),
-            standby: Mutex::new(None),
+            standby: Mutex::default(),
             _slot: slot,
         };
         let vocabulary = vocabulary.to_vec();
@@ -125,7 +126,7 @@ impl Drop for Decoder {
 /// audio from its input, so one that was started early has only the audio left to work on.
 struct WarmParakeet {
     config: TranscriptionConfig,
-    standby: Mutex<Option<Decoder>>,
+    standby: Mutex<VecDeque<Decoder>>,
     _slot: OwnedSemaphorePermit,
 }
 
@@ -142,7 +143,7 @@ impl WarmParakeet {
             .map_err(|_| TranscriptionError::BinaryMissing)
     }
 
-    fn standby(&self) -> MutexGuard<'_, Option<Decoder>> {
+    fn standby(&self) -> MutexGuard<'_, VecDeque<Decoder>> {
         self.standby.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -167,15 +168,14 @@ impl WarmParakeet {
 
 #[async_trait]
 impl SpeechDecoder for WarmParakeet {
-    fn warm_up(&self) {
+    fn warm_up(&self, count: usize) {
         let mut standby = self.standby();
-        if standby.is_none() {
-            *standby = self.spawn().ok();
-        }
+        let missing = count.saturating_sub(standby.len());
+        standby.extend((0..missing).filter_map(|_| self.spawn().ok()));
     }
 
     async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
-        let ready = self.standby().take();
+        let ready = self.standby().pop_front();
         let decoder = match ready {
             Some(decoder) => decoder,
             None => self.spawn()?,
