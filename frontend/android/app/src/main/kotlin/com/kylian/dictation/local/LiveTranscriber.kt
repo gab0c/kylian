@@ -1,5 +1,6 @@
 package com.kylian.dictation.local
 
+import com.kylian.dictation.api.Pause
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -29,6 +30,9 @@ object LiveTranscriber {
     const val SAMPLE_RATE = 16_000
     internal const val SLICE = SAMPLE_RATE / 50 // 20 ms
     private const val PAUSE_SLICES = 8
+
+    /** Most pauses to think are over sooner than this. */
+    private const val LONG_PAUSE_SLICES = 40
 
     /**
      * A pass starts this soon after a word, in case the user is done. If they go on before it is a
@@ -125,14 +129,15 @@ object LiveTranscriber {
     /**
      * [userDone] completes when the user says they are done, with the number of samples recorded by then.
      * [audio] can still have some of those to deliver, and goes on for a moment after them.
-     * [onText] gets the text so far whenever there is more of it. Its last words can still change. It is
-     * marked as paused when it has everything that was said, and the user is not talking right now.
+     * [onText] gets the text so far whenever there is more of it, and once more when the user has been silent
+     * for long after it. Its last words can still change. The pause only counts when the text has everything
+     * that was said.
      */
     suspend fun transcribe(
         decoder: SpeechDecoder,
         audio: ReceiveChannel<ShortArray>,
         userDone: Deferred<Int> = CompletableDeferred(),
-        onText: (text: String, paused: Boolean) -> Unit = { _, _ -> },
+        onText: (text: String, pause: Pause) -> Unit = { _, _ -> },
         clockNanos: () -> Long = System::nanoTime,
     ): String = coroutineScope {
         decoder.warmUp()
@@ -145,6 +150,7 @@ object LiveTranscriber {
          */
         var glimpse: Deferred<List<Token>>? = null
         var hasShownWords = false
+        var shownPause = Pause.NONE
         var audioClosed = false
         var doneAt: Int? = null
         var pace = 0.2
@@ -177,9 +183,10 @@ object LiveTranscriber {
             return Running(pass, clockNanos(), deferred)
         }
 
-        fun show(text: String, paused: Boolean) {
+        fun show(text: String, pause: Pause) {
             if (text.isNotEmpty()) hasShownWords = true
-            onText(text, paused)
+            shownPause = pause
+            onText(text, pause)
         }
 
         /** [active] misses the latest speech, and one new pass over everything unheard would end sooner. */
@@ -204,17 +211,18 @@ object LiveTranscriber {
                         val elapsed = ((clockNanos() - active.startedNanos).coerceAtLeast(1L)) / 1_000_000_000.0
                         pace = elapsed / active.pass.work()
                         dictation.accept(active.pass, tokens)
-                        show(dictation.text(), dictation.hasPaused())
+                        show(dictation.text(), dictation.pause())
                     }
                     glimpse?.onAwait { tokens ->
                         glimpse = null
-                        show(tokens.joinToString("", transform = Token::text).trim(), false)
+                        show(tokens.joinToString("", transform = Token::text).trim(), Pause.NONE)
                     }
                     if (doneAt == null) userDone.onAwait { doneAt = it }
                 }
                 // The recorder keeps a short tail in case Done cut off a word. After silence it need not.
                 if (doneAt?.let(dictation::hasSettledAfter) == true) audioClosed = true
                 if (audioClosed) break
+                if (shownPause != Pause.LONG && dictation.pause() == Pause.LONG) show(dictation.text(), Pause.LONG)
 
                 running?.let {
                     val superseded = when (it.pass.purpose) {
@@ -257,7 +265,7 @@ object LiveTranscriber {
                     ?: break
                 val tokens = active.deferred.await()
                 dictation.accept(active.pass, tokens)
-                onText(dictation.text(), false)
+                onText(dictation.text(), Pause.NONE)
             }
 
             val finalText = dictation.text()
@@ -419,8 +427,12 @@ object LiveTranscriber {
             return first - pass.heard / SLICE < PAUSE_SLICES
         }
 
-        /** The text has all speech so far, and no more has come in while the last of it was transcribed. */
-        fun hasPaused() = tokens.isNotEmpty() && threshold != null && unheardSpeech(heard) == null
+        /** How long the user has been silent, if the text has all speech so far. */
+        fun pause() = when {
+            tokens.isEmpty() || threshold == null || unheardSpeech(heard) != null -> Pause.NONE
+            levelCount - heard / SLICE < LONG_PAUSE_SLICES -> Pause.SHORT
+            else -> Pause.LONG
+        }
 
         /** Everything recorded until [sample] is here, and it ends in silence. */
         fun hasSettledAfter(sample: Int): Boolean {

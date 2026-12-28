@@ -1,6 +1,7 @@
 package com.kylian.dictation.cleanup
 
 import com.kylian.dictation.api.ApiException
+import com.kylian.dictation.api.Pause
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -69,11 +70,20 @@ class LiveCleanup(
     /** A passage that the model is working on or has finished. [isLikely] says that it probably needs a change. */
     private class Cleaning(val result: Deferred<String>, val isLikely: Boolean)
 
-    /** Starts on everything in [text] that is complete. After a pause that is all of it. */
-    fun heard(text: String, paused: Boolean) {
+    /**
+     * Starts on everything in [text] that is complete. After a long pause that is all of it. In a short one
+     * people mostly think about how to go on, and then the work on the last passage would be for nothing.
+     * Only a correction is started on at once, because the user would have to wait for it if they are done.
+     */
+    fun heard(text: String, pause: Pause) {
         val all = split(text)
         latest = all
-        start(if (paused && model?.writesAhead == true) all else all.dropLast(1), keep = all)
+        val isLastComplete = model?.writesAhead == true && when (pause) {
+            Pause.NONE -> false
+            Pause.SHORT -> all.isNotEmpty() && Edits.areLikely(all.last())
+            Pause.LONG -> true
+        }
+        start(if (isLastComplete) all else all.dropLast(1), keep = all)
     }
 
     /**

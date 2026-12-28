@@ -1,6 +1,7 @@
 package com.kylian.dictation.cleanup
 
 import com.kylian.dictation.api.ApiException
+import com.kylian.dictation.api.Pause
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -44,10 +45,10 @@ class LiveCleanupTest {
     @Test
     fun cleansUpWhatIsCompleteWhileTheUserIsTalking() = runTest {
         val cleanup = cleanup()
-        cleanup.heard("$FIRST And", paused = false)
+        cleanup.heard("$FIRST And", Pause.NONE)
         runCurrent()
         assertEquals(listOf(FIRST), model.passages)
-        cleanup.heard("$FIRST $SECOND", paused = false)
+        cleanup.heard("$FIRST $SECOND", Pause.NONE)
         runCurrent()
         assertEquals(listOf(FIRST), model.passages)
 
@@ -60,9 +61,9 @@ class LiveCleanupTest {
     fun startsOverWhenTheUserGoesOnAfterAPause() = runTest {
         model.answer = { if (it.endsWith("Saturday.")) awaitCancellation() else CORRECT }
         val cleanup = cleanup()
-        cleanup.heard("Let's go there on Saturday.", paused = true)
+        cleanup.heard("Let's go there on Saturday.", Pause.LONG)
         runCurrent()
-        cleanup.heard(CORRECTED, paused = true)
+        cleanup.heard(CORRECTED, Pause.LONG)
         runCurrent()
         assertEquals(1, model.cancelled)
         assertEquals(CORRECT, cleanup.finish(CORRECTED, null, shown::add))
@@ -70,13 +71,35 @@ class LiveCleanupTest {
     }
 
     @Test
+    fun startsOnTheLastPassageInALongPauseOnly() = runTest {
+        val cleanup = cleanup()
+        val last = "We talked about it for a while."
+        cleanup.heard("$FIRST $SECOND $last", Pause.SHORT)
+        runCurrent()
+        assertEquals("They may go on", listOf(FIRST, SECOND), model.passages)
+        cleanup.heard("$FIRST $SECOND $last", Pause.LONG)
+        runCurrent()
+        assertEquals(listOf(FIRST, SECOND, last), model.passages)
+    }
+
+    @Test
+    fun startsOnACorrectionInAShortPause() = runTest {
+        model.answer = { delay(1_000); CORRECT }
+        val cleanup = cleanup()
+        cleanup.heard(CORRECTED, Pause.SHORT)
+        delay(600)
+        assertEquals(CORRECT, cleanup.finish(CORRECTED, null, shown::add))
+        assertEquals("The user would wait for all of it", 1_000L, currentTime)
+    }
+
+    @Test
     fun waitsForTheEndToSaveBattery() = runTest {
         model.writesAhead = false
         val cleanup = cleanup()
-        cleanup.heard(CORRECTED, paused = true)
+        cleanup.heard(CORRECTED, Pause.LONG)
         runCurrent()
         assertTrue(model.passages.isEmpty())
-        cleanup.heard("$FIRST $CORRECTED", paused = true)
+        cleanup.heard("$FIRST $CORRECTED", Pause.LONG)
         runCurrent()
         assertTrue("Nothing sounds wrong", model.passages.isEmpty())
         cleanup.finish("$FIRST $CORRECTED", null, shown::add)
@@ -87,7 +110,7 @@ class LiveCleanupTest {
     fun doesNotWaitForAModelThatIsStillLoading() = runTest {
         model.load = { awaitCancellation() }
         val cleanup = cleanup()
-        cleanup.heard("Um, let's meet there at two.", paused = true)
+        cleanup.heard("Um, let's meet there at two.", Pause.LONG)
         assertEquals("Let's meet there at two.", cleanup.finish("Um, let's meet there at two.", null, shown::add))
         assertEquals(0L, currentTime)
         assertTrue(model.passages.isEmpty())
@@ -115,7 +138,7 @@ class LiveCleanupTest {
         assertEquals(1_000L, currentTime)
 
         val cleanup = cleanup()
-        cleanup.heard(FIRST, paused = true)
+        cleanup.heard(FIRST, Pause.LONG)
         delay(1_500)
         assertEquals("It was done in time", FIRST.replace(",", ""), cleanup.finish(FIRST, null, shown::add))
     }
@@ -170,10 +193,10 @@ class LiveCleanupTest {
     fun leavesTheProcessorAloneOnceTheUserIsDone() = runTest {
         model.answer = { awaitCancellation() }
         val cleanup = cleanup()
-        cleanup.heard("$FIRST And", paused = false)
+        cleanup.heard("$FIRST And", Pause.NONE)
         runCurrent()
         cleanup.hurry(null, shown::add)
-        cleanup.heard("$FIRST Then we go home again.", paused = true)
+        cleanup.heard("$FIRST Then we go home again.", Pause.LONG)
         runCurrent()
         assertEquals(1, model.cancelled)
         assertEquals(listOf(FIRST), model.passages)
@@ -185,7 +208,7 @@ class LiveCleanupTest {
     fun typesWhatIsCertainWithoutWaitingForTheLastWords() = runTest {
         val cleanup = cleanup(Tone.CASUAL)
         val middle = Surroundings("I wrote that ")
-        cleanup.heard("$FIRST $SECOND $FIRST And", paused = false)
+        cleanup.heard("$FIRST $SECOND $FIRST And", Pause.NONE)
         runCurrent()
         cleanup.hurry(middle, shown::add)
         val whole = cleanup.finish("$FIRST $SECOND $FIRST And then we'll go home, I think.", middle, shown::add)
@@ -200,13 +223,13 @@ class LiveCleanupTest {
         val cleanup = cleanup()
         val sentences = List(20) { "This is sentence number $it of a dictation that goes on for minutes." }
         for (count in 1..sentences.size) {
-            cleanup.heard(sentences.take(count).joinToString(" "), paused = false)
+            cleanup.heard(sentences.take(count).joinToString(" "), Pause.NONE)
             runCurrent()
         }
         val inTheFirstMinute = model.passages.size
         assertTrue("$inTheFirstMinute", inTheFirstMinute in 10..14)
         val text = (sentences + CORRECTED + FIRST).joinToString(" ")
-        cleanup.heard(text, paused = false)
+        cleanup.heard(text, Pause.NONE)
         runCurrent()
         assertEquals(listOf(CORRECTED), model.passages.drop(inTheFirstMinute))
         assertEquals(text.replace(CORRECTED, CORRECT), cleanup.finish(text, null, shown::add))
@@ -216,7 +239,7 @@ class LiveCleanupTest {
     fun aSentenceThatIsSaidTwiceIsTypedTwice() = runTest {
         val cleanup = cleanup()
         val text = "$FIRST $FIRST $SECOND $SECOND"
-        cleanup.heard(text, paused = true)
+        cleanup.heard(text, Pause.LONG)
         runCurrent()
         cleanup.hurry(null, shown::add)
         assertEquals(listOf("$FIRST $FIRST"), shown)
@@ -231,7 +254,7 @@ class LiveCleanupTest {
         model.answer = { if (it == CORRECTED) CORRECT else it }
         val cleanup = cleanup()
         val text = "$CORRECTED $FIRST $SECOND"
-        cleanup.heard(text, paused = true)
+        cleanup.heard(text, Pause.LONG)
         runCurrent()
         cleanup.hurry(null, shown::add)
         loaded.complete(Unit)
@@ -243,7 +266,7 @@ class LiveCleanupTest {
     @Test
     fun typesWhatIsReadyInOneGo() = runTest {
         val cleanup = cleanup()
-        cleanup.heard("$FIRST $SECOND $CORRECTED", paused = true)
+        cleanup.heard("$FIRST $SECOND $CORRECTED", Pause.LONG)
         runCurrent()
         cleanup.finish("$FIRST $SECOND $CORRECTED", null, shown::add)
         assertEquals(emptyList<String>(), shown)
