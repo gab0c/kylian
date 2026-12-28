@@ -3,6 +3,7 @@ package com.kylian.dictation.cleanup
 import com.kylian.dictation.api.ApiException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,8 +47,13 @@ class LiveCleanup(
     private var ready = prepare()
 
     /** By the letters of what was said, because Parakeet still changes its mind about punctuation. */
-    private val passages = mutableMapOf<String, Deferred<String>>()
+    private val passages = mutableMapOf<String, Cleaning>()
     private val oneAtATime = Mutex()
+    private var latest = emptyList<String>()
+
+    /** What was typed early for a passage. It has to stay that way. */
+    private val typed = mutableMapOf<String, String>()
+    private var userIsDone = false
 
     private fun prepare(): Deferred<Boolean> = scope.async {
         try {
@@ -58,57 +64,101 @@ class LiveCleanup(
         }
     }
 
+    /** A passage that the model is working on or has finished. [isLikely] says that it probably needs a change. */
+    private class Cleaning(val result: Deferred<String>, val isLikely: Boolean)
+
     /** Starts on everything in [text] that is complete. After a pause that is all of it. */
     fun heard(text: String, paused: Boolean) {
-        if (model == null) return
         val all = split(text)
-        start(if (paused && model.writesAhead) all else all.dropLast(1), keep = all)
+        latest = all
+        start(if (paused && model?.writesAhead == true) all else all.dropLast(1), keep = all)
+    }
+
+    /**
+     * The user has said everything. From here on the model only works on what is worth waiting for, which
+     * also leaves the processor to the last words that are still being transcribed. [onText] gets all that
+     * is certain already. In a long dictation that is nearly everything.
+     */
+    fun hurry(surroundings: Surroundings?, onText: (String) -> Unit) {
+        userIsDone = true
+        for ((key, cleaning) in passages.toMap()) {
+            if (cleaning.result.isCompleted || (cleaning.isLikely && ready.isCompleted)) continue
+            cleaning.result.cancel()
+            passages.remove(key)
+        }
+        if (!names.isCompleted) return
+        val certain = mutableListOf<String>()
+        for (passage in latest.dropLast(UNCERTAIN)) {
+            val text = readyText(passage) ?: break
+            typed[keyOf(passage)] = text
+            certain += text
+        }
+        if (certain.isNotEmpty()) onText(write(certain, surroundings, isWhole = false))
     }
 
     /**
      * The text to type for all that was said, into the field with these [surroundings]. [onText] gets the
-     * beginning of it, as soon as that is certain.
+     * beginning of it when the rest takes a moment.
      */
     suspend fun finish(text: String, surroundings: Surroundings?, onText: (String) -> Unit): String {
         val all = split(text)
-        val names = names.await()
-
-        fun write(passages: List<String>, isWhole: Boolean): String {
-            val written = tone.apply(passages.joinToString(" "), names, capitals, isWhole)
-            // Formal starts its sentences with a capital in every field.
-            return if (surroundings == null) written else Capitals.fit(written, surroundings, tone != Tone.FORMAL, names)
-        }
-        val done = mutableListOf<String>()
+        names.join()
+        userIsDone = true
         start(all, keep = all)
+        val done = mutableListOf<String>()
         withTimeoutOrNull(LIMIT_MS) {
             for (passage in all) {
-                val cleaning = passages.getValue(keyOf(passage))
-                // A model that is still loading can take seconds. Dictation without one does not wait either.
-                val isWorthWaiting = ready.isCompleted && Edits.areLikely(passage)
-                // Cancelled, so that the next one does not have to wait for it.
-                if (!cleaning.isCompleted && !isWorthWaiting) cleaning.cancel()
-                done += if (cleaning.isCancelled) passage else cleaning.await()
-                if (done.size < all.size) onText(write(done, isWhole = false))
+                done += readyText(passage) ?: run {
+                    // Only before a wait, because an app can take a while for every piece of text.
+                    if (done.isNotEmpty()) onText(write(done, surroundings, isWhole = false))
+                    passages.getValue(keyOf(passage)).result.await()
+                }
             }
         }
         stop()
-        return write(done + all.drop(done.size), isWhole = true)
+        return write(done + all.drop(done.size), surroundings, isWhole = true)
+    }
+
+    /** What will be typed for a [passage], or null when that is worth waiting for. */
+    @OptIn(ExperimentalCoroutinesApi::class) // For getCompleted.
+    private fun readyText(passage: String): String? {
+        val key = keyOf(passage)
+        val cleaning = passages[key]
+        return typed[key] ?: when {
+            cleaning == null -> passage
+            cleaning.result.isCompleted -> cleaning.result.getCompleted()
+            // A model that is still loading can take seconds. Dictation without one does not wait either.
+            else -> passage.takeUnless { cleaning.isLikely && ready.isCompleted }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class) // For getCompleted.
+    private fun write(passages: List<String>, surroundings: Surroundings?, isWhole: Boolean): String {
+        val names = names.getCompleted()
+        val written = tone.apply(passages.joinToString(" "), names, capitals, isWhole)
+        // Formal starts its sentences with a capital in every field.
+        return if (surroundings == null) written else Capitals.fit(written, surroundings, tone != Tone.FORMAL, names)
     }
 
     fun stop() {
         ready.cancel()
-        passages.values.forEach { it.cancel() }
+        passages.values.forEach { it.result.cancel() }
         passages.clear()
     }
 
-    private fun split(text: String) = if (removesFillers) Passages.split(Fillers.remove(text)) else listOf(text)
+    private fun split(text: String) = if (removesFillers) Passages.split(Corrections.apply(Fillers.remove(text))) else listOf(text)
 
     private fun keyOf(passage: String) = passage.filter(Char::isLetterOrDigit).lowercase()
 
     private fun start(wanted: List<String>, keep: List<String>) {
         val current = keep.map(::keyOf).toSet()
-        passages.keys.filterNot(current::contains).forEach { passages.remove(it)?.cancel() }
-        for (passage in wanted) passages.getOrPut(keyOf(passage)) { scope.async { cleanUp(passage) } }
+        passages.keys.filterNot(current::contains).forEach { passages.remove(it)?.result?.cancel() }
+        for (passage in wanted) {
+            val key = keyOf(passage)
+            val isLikely = Edits.areLikely(passage)
+            if (model == null || key in passages || (userIsDone && !(isLikely && ready.isCompleted))) continue
+            passages[key] = Cleaning(scope.async { cleanUp(passage) }, isLikely)
+        }
     }
 
     private suspend fun cleanUp(passage: String): String {
@@ -127,6 +177,9 @@ class LiveCleanup(
     }
 
     companion object {
+        /** So many passages at the end can still change when the last words come in. */
+        private const val UNCERTAIN = 2
+
         /** From the moment the user is done. A long sentence takes about two seconds. */
         const val LIMIT_MS = 4_000L
 

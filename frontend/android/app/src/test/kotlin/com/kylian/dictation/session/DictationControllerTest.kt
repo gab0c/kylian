@@ -212,19 +212,19 @@ class DictationControllerTest {
 
     @Test
     fun cleansUpWhatThisPhoneTranscribed() = dictationTest { f ->
-        val cleaner = FakeCleaner { "Let's meet at three." }.also { f.cleaner = it }
+        val cleaner = FakeCleaner { "Let's go on Sunday." }.also { f.cleaner = it }
         val phone = FakeBackend(onThisPhone = true).also { f.connected = it }
-        phone.answers += { result("Let's meet at two. No, three.") }
+        phone.answers += { result("Let's go on Saturday. Actually, Sunday works better.") }
         f.listen()
         untilLive(f)
-        phone.showPreview("Let's meet at two. No, three.", true)
+        phone.showPreview("Let's go on Saturday. Actually, Sunday works better.", true)
         runCurrent()
         assertEquals("Done in the pause", 1, cleaner.passages.size)
         assertEquals("", f.target.typed)
         f.controller.finish()
         eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) && phone.delivered.isNotEmpty() }
-        assertEquals(listOf("Let's meet at three."), f.target.inserted)
-        assertEquals("History gets both", listOf<String?>("Let's meet at three."), phone.written)
+        assertEquals(listOf("Let's go on Sunday."), f.target.inserted)
+        assertEquals("History gets both", listOf<String?>("Let's go on Sunday."), phone.written)
         assertEquals(1, cleaner.passages.size)
     }
 
@@ -238,6 +238,29 @@ class DictationControllerTest {
         f.controller.finish()
         eventually("delivery") { f.state is DictationState.Delivered }
         assertEquals(listOf("because the bus is late."), f.target.inserted)
+    }
+
+    @Test
+    fun aLongDictationAppearsAtTheTapAndDisappearsWhenItFails() = dictationTest { f ->
+        val start = "This is the first sentence of a long dictation. This is the second sentence of it."
+        val text = "$start And here is the third one of them. The last words are still being heard."
+        f.cleaner = FakeCleaner { it }
+        val phone = FakeBackend(onThisPhone = true).also { f.connected = it }
+        val heard = CompletableDeferred<DictationResult>()
+        phone.answers += { heard.await() }
+        phone.answers += { result(text) }
+        f.listen()
+        untilLive(f)
+        phone.showPreview(text, false)
+        runCurrent()
+        f.controller.finish()
+        assertEquals(start, f.target.typed)
+        heard.completeExceptionally(EngineException("Out of memory"))
+        eventually("failure") { f.state is DictationState.Failed }
+        assertEquals("", f.target.typed)
+        f.controller.retry()
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf(text), f.target.inserted)
     }
 
     @Test

@@ -93,7 +93,7 @@
     <string name="setup_writer_needed">Writes what you ask for, and cleans up your dictation. A %1$s download, once. Works offline after that.</string>
     <string name="setup_writer_ready">Ready · %1$s writes what you ask for, offline</string>
     <string name="writer_delete_title">Delete the writing model?</string>
-    <string name="writer_delete_detail">This frees %1$s. AI Compose on this phone needs it, and so does applying corrections like “at 2, no, 3” to your dictation. You can download it again.</string>
+    <string name="writer_delete_detail">This frees %1$s. AI Compose on this phone needs it, and without it Kylian misses more of your spoken corrections. You can download it again.</string>
     <string name="setup_compose_computer">AI Compose on your computer</string>
     <string name="setup_compose_needed">Your computer writes what you ask for. Needs Kylian and Ollama there.</string>
     <string name="setup_compose_no_ai">Connected to %1$s, but its AI is off. Turn on Ollama there to use AI Compose.</string>
@@ -113,8 +113,7 @@
     <string name="language_automatic">Detect automatically</string>
     <string name="clean_up">Clean up dictation</string>
     <string name="clean_up_detail">Removes “um” and repeats, and applies corrections: “at 2, no, 3” becomes “at 3”. History keeps what you said.</string>
-    <string name="clean_up_detail_download">Removes “um” and repeats. With AI Compose downloaded, it also applies corrections like “at 2, no, 3”.</string>
-    <string name="clean_up_detail_basic">Removes “um” and repeated words</string>
+    <string name="clean_up_detail_download">Removes “um” and repeats, and applies corrections: “at 2, no, 3” becomes “at 3”. With AI Compose downloaded, it catches more of them.</string>
     <string name="tone">Tone</string>
     <string name="tone_formal">Formal</string>
     <string name="tone_casual">Casual</string>

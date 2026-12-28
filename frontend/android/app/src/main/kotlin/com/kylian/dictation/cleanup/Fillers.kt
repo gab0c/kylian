@@ -37,8 +37,10 @@ object Fillers {
             hesitated = true
             if (tokens.startsSentence(index)) capitalize = capitalize || token.isCapitalized
             val before = kept.lastOrNull() ?: continue
-            // "It was, um, good" had no comma of its own, and "I'm not sure, um." still has to end.
-            if (before.hasComma || (token.endsSentence && !before.endsSentence)) {
+            // "It was, um, good" had no comma of its own, and "I'm not sure, um." still has to end. But "at 2, um,
+            // no, at 3" needs the comma to be a correction.
+            val isCorrection = index < tokens.lastIndex && Cues.at(tokens, index + 1) != null
+            if ((before.hasComma && !isCorrection) || (token.endsSentence && !before.endsSentence)) {
                 kept[kept.lastIndex] = before.withAfter(if (token.endsSentence) token.after else "")
             }
         }
@@ -70,11 +72,12 @@ object Fillers {
         if (again + length >= size) return false
         val first = subList(index, again)
         val second = subList(again, again + length)
-        if (length == 1 && first.single().key !in RESTARTED) return false
+        if (length == 1 && first.single().key.let { it !in RESTARTED && !(it in RESTARTED_WITH_COMMA && first.single().hasComma) }) return false
         // "That's not what I meant, I meant the other one."
         if (index > 0 && !startsSentence(index) && this[index - 1].key in QUESTION_WORDS) return false
         return first.dropLast(1).all { it.after.isEmpty() } && second.all { it.after.isEmpty() } &&
-            first.last().let { it.after.isEmpty() || it.after == "," } &&
+            // Parakeet can also take it for a sentence: "The hotel is? The hotel is full."
+            first.last().let { it.after.isEmpty() || it.after == "," || (length > 1 && it.endsSentence && it.key in Edits.UNFINISHED) } &&
             first.zip(second).all { (a, b) -> a.key == b.key }
     }
 
@@ -89,4 +92,7 @@ object Fillers {
         "a an the i we you he she they it im youre were theyre hes shes its my your our his their this to of in on at for " +
             "from with by and but or if when because can could would should will"
         ).split(' ').toSet()
+
+    /** "I know that that is hard", but not "I know that, that is hard". */
+    private val RESTARTED_WITH_COMMA = "that are was were ill ive id have has do not".split(' ').toSet()
 }

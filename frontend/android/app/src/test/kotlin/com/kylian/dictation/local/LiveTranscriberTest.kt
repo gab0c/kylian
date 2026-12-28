@@ -348,6 +348,70 @@ class LiveTranscriberTest {
         assertEquals("w2000. w3000.", job.await())
     }
 
+    /** Whatever was said before, a pass only repeats a few seconds of it. The user may be waiting for it. */
+    @Test
+    fun aLongWordDoesNotStartTheWholeDictationOver() {
+        for (longWordMs in listOf(300, 700, 1_500)) {
+            val dictation = LiveTranscriber.Dictation()
+            fun hear(vararg words: Pair<String, Int>) {
+                words.forEach { (_, millis) -> dictation.push(tone(millis, 8_000)) }
+                dictation.push(silence(200))
+                val pass = dictation.nextPass() ?: throw AssertionError("nothing to transcribe")
+                val from = pass.start * 100 / LiveTranscriber.SAMPLE_RATE
+                var at = pass.heard * 100 / LiveTranscriber.SAMPLE_RATE - words.sumOf { it.second } / 10
+                // Without silence in between, as in fluent speech.
+                dictation.accept(pass, words.map { (text, ms) -> Token(" $text", at - from, at - from + ms / 10, 0.95f).also { at += ms / 10 } })
+            }
+            dictation.push(silence(400))
+            repeat(60) { hear("word" to 300, "after" to 300, "word$it" to 400) }
+            hear("tremendously" to longWordMs, "so" to 100, "far" to 500)
+            dictation.push(tone(400, 8_000))
+            dictation.push(silence(200))
+            val pass = dictation.nextPass() ?: throw AssertionError("nothing to transcribe")
+            val seconds = pass.sampleCount / LiveTranscriber.SAMPLE_RATE.toDouble()
+            assertTrue("After a word of $longWordMs ms, a pass over $seconds s", seconds < 6)
+        }
+    }
+
+    /** As when the phone was busy, or when an earlier pass took too long. */
+    @Test
+    fun worksOffABacklogInParts() {
+        val dictation = LiveTranscriber.Dictation()
+        dictation.push(silence(400))
+        repeat(130) {
+            dictation.push(tone(600, 8_000))
+            dictation.push(silence(100))
+        }
+        val lengths = mutableListOf<Double>()
+        var words = 0
+        while (true) {
+            val pass = dictation.lastPass() ?: break
+            lengths += pass.sampleCount / LiveTranscriber.SAMPLE_RATE.toDouble()
+            val from = pass.start * 100 / LiveTranscriber.SAMPLE_RATE
+            val spoken = (0 until 130).map { 40 + it * 70 }
+                .filter { it >= from && (it + 60) * 160 <= pass.endExclusive }
+            words = maxOf(words, spoken.size)
+            dictation.accept(pass, spoken.map { Token(" word${it / 70}", it - from, it - from + 60, 0.95f) })
+        }
+        assertTrue("$lengths", lengths.size in 5..7 && lengths.all { it < 24 })
+        assertEquals(List(130) { "word$it" }, dictation.text().split(' '))
+    }
+
+    /** In a noisy place nothing stands out as speech. The words still come while the user is talking. */
+    @Test
+    fun transcribesInPartsWhenNothingStandsOut() {
+        val dictation = LiveTranscriber.Dictation()
+        dictation.push(tone(9_000, 3_000))
+        assertEquals(null, dictation.nextPass())
+        dictation.push(tone(2_000, 3_000))
+        val pass = dictation.nextPass() ?: throw AssertionError("nothing to transcribe")
+        dictation.accept(pass, listOf(Token(" first", 5, 40, 0.95f), Token(" second", 900, 940, 0.95f)))
+        dictation.push(tone(4_000, 3_000))
+        val last = dictation.lastPass() ?: throw AssertionError("the last words are missing")
+        assertTrue("${last.sampleCount}", last.sampleCount < ms(9_000))
+        assertEquals(ms(15_000), last.endExclusive)
+    }
+
     @Test
     fun aNoiseWithoutWordsEndsTheSearch() = runTest {
         val slow = SlowToneDecoder()

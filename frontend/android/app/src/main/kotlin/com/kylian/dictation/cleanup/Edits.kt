@@ -41,17 +41,17 @@ object Edits {
     }
 
     /**
-     * Whether anything in [text] sounds like a correction, a repeat or a sentence that was given up. Without
-     * that, a model can only change some punctuation, or a word that was misheard.
+     * Whether anything in [text] sounds like a correction or a sentence that was given up. Without that, a
+     * model can only change some punctuation, or a word that was misheard.
      */
     fun areLikely(text: String): Boolean {
         val tokens = Token.split(text)
-        return lastCue(tokens) != null || tokens.any(Fillers::isFiller) || (1 until tokens.size).any { index ->
-            // "On the, on my desk": where it breaks off, there is punctuation, and then the same words come again.
+        return Corrections.mayBeIn(text) || (1 until tokens.size).any { index ->
+            // "On the, on my desk" breaks off. "What is this for?" does not, because nothing starts again.
             val before = tokens[index - 1]
-            before.after.isNotEmpty() && (
-                (before.key in UNFINISHED && !before.endsSentence) ||
-                    tokens.subList(maxOf(0, index - LONGEST_RESTART), index).any { tokens[index].key == it.key }
+            before.key in UNFINISHED && !(before.key in EMPHATIC && before.key == tokens[index].key) && (
+                before.hasComma ||
+                    (before.endsSentence && tokens.subList(maxOf(0, index - LONGEST_RESTART), index).any { it.key == tokens[index].key })
                 )
         }
     }
@@ -60,7 +60,7 @@ object Edits {
     private fun Token.punctuatedLike(other: Token, names: Set<String>) =
         if (key == other.key && key !in names) other else withBefore(other.before).withAfter(other.after)
 
-    private fun Token.isSameAs(other: Token) = key == other.key || (NUMBERS[key] ?: key) == (NUMBERS[other.key] ?: other.key)
+    private fun Token.isSameAs(other: Token) = key == other.key || (Numbers.VALUES[key] ?: key) == (Numbers.VALUES[other.key] ?: other.key)
 
     /** The words [old] became the words [new]. Either can be empty. */
     private class Change(val old: IntRange, val new: IntRange) {
@@ -82,8 +82,8 @@ object Edits {
         var index = 0
         while (index < changes.lastIndex) {
             val (one, next) = changes.subList(index, index + 2)
-            val belongs = lastCue(old.slice(one.old)) != null ||
-                (lastCue(old.slice(next.old)) != null && !next.isExplained(old, new, names))
+            val belongs = Cues.last(old.slice(one.old)) != null ||
+                (Cues.last(old.slice(next.old)) != null && !next.isExplained(old, new, names))
             if (belongs && next.old.first - one.oldEnd <= NEARBY_WORDS) {
                 changes[index] = one + next
                 changes.removeAt(index + 1)
@@ -144,14 +144,14 @@ object Edits {
     /** "If you could just, can you check the door?" */
     private fun Change.isGivenUp(gone: List<Token>, all: List<Token>) =
         gone.size >= 2 && all.startsSentence(old.first) && oldEnd < all.size && gone.last().key in UNFINISHED &&
-            gone.last().hasComma && gone.none(Token::endsSentence) && lastCue(gone) == null
+            gone.last().hasComma && gone.none(Token::endsSentence) && Cues.last(gone) == null
 
     /**
      * "At 2, no, 3" becomes "at 3". What was said last has to be what is left, and something must have been
      * said before it: "No, I can't" is not a correction.
      */
     private fun Change.isCorrection(gone: List<Token>, came: List<Token>, all: List<Token>): Boolean {
-        val cue = lastCue(gone) ?: return false
+        val cue = Cues.last(gone) ?: return false
         val before = gone.take(cue.first).filterNot(Fillers::isFiller)
         if (before.isEmpty() || before.size > LONGEST_CORRECTED) return false
         val after = gone.drop(cue.last + 1).filterNot(Fillers::isFiller)
@@ -165,21 +165,10 @@ object Edits {
             if (after.any { it.key !in left && it.key !in LINKS }) return false
         }
         val fromTheStart = all.startsSentence(old.first) && (before.size > 2 || before.any(Token::endsSentence))
-        if (!fromTheStart || gone.phrase(cue) in CANCELLING) return true
+        if (!fromTheStart || Cues.isCancelling(gone, cue)) return true
         // "I finished it. No, I can't come." is not a correction. "The red one. No, the blue one." is.
         val instead = (after + all.drop(oldEnd).take(before.size + 1)).map(Token::key)
         return before.count { it.key in instead } * 2 >= before.size
-    }
-
-    /** Where someone says that they are about to correct themselves. */
-    private fun lastCue(words: List<Token>): IntRange? {
-        for (last in words.indices.reversed()) {
-            for (first in maxOf(0, last - 2)..last) {
-                val phrase = first..last
-                if (words.phrase(phrase) in CUES || words.phrase(phrase) in CANCELLING) return phrase
-            }
-        }
-        return null
     }
 
     private fun Change.soundsTheSame(gone: List<Token>, came: List<Token>, all: List<Token>, names: Set<String>): Boolean {
@@ -196,7 +185,7 @@ object Edits {
     }
 
     private fun isMisspelled(from: String, to: String): Boolean {
-        val isWord = (from + to).none(Char::isDigit) && from in NEGATIONS == to in NEGATIONS
+        val isWord = (from + to).none(Char::isDigit) && from in Corrections.NEGATIONS == to in Corrections.NEGATIONS
         // "Answering" is not a misheard "answer".
         val isInflected = from.startsWith(to) || to.startsWith(from)
         return isWord && !isInflected && from.length >= SPELLED_ALIKE &&
@@ -243,8 +232,6 @@ object Edits {
         return pairs
     }
 
-    private fun List<Token>.phrase(range: IntRange) = slice(range).joinToString(" ", transform = Token::word)
-
     private fun words(text: String) = text.split(' ').toSet()
     private fun phrases(text: String) = text.split(", ").toSet()
 
@@ -253,18 +240,6 @@ object Edits {
     private const val LONGEST_RESTART = 4
     private const val LONGEST_CORRECTED = 20
     private const val SPELLED_ALIKE = 4
-
-    private val CUES = phrases(
-        "no, no wait, wait no, oh wait, wait, no sorry, sorry, sorry no, i mean, i meant, no i mean, sorry i meant, actually, " +
-            "no actually, actually no, or actually, or rather, rather, well, correction, make that, no make that, " +
-            "nein, ach nein, ich meine, quatsch, non, enfin non, enfin, je veux dire, pardon, perdón, digo, mejor dicho, " +
-            "quiero decir, não, quer dizer, ou melhor, desculpa, anzi, cioè, scusa, volevo dire",
-    )
-
-    /** These also take back a whole sentence. */
-    private val CANCELLING = phrases(
-        "scratch that, no scratch that, strike that, forget that, cancel that, never mind, no never mind, nevermind",
-    )
 
     // These are [Token.key]s.
 
@@ -277,30 +252,12 @@ object Edits {
     private val EMPTY_OPENERS = phrases("well, so, i mean, oh")
     private val EMPHATIC = words("very really so no yes yeah bye ha much way far many long never more again")
     private val SUBJECTS = words("i im ive ill you youre he hes she shes it its we were well they theyre the a my your that this there")
-    private val NEGATIONS = words(
-        "no not never none nothing nobody nowhere neither nor without cant dont doesnt didnt wont isnt arent wasnt werent " +
-            "couldnt wouldnt shouldnt havent hasnt",
-    )
-
     /** Nobody ends a sentence like this. */
-    private val UNFINISHED = words(
+    internal val UNFINISHED = words(
         "a an the to of in on at for from with by and or but if that this my your our his her their is are was were be " +
             "can could would should will do does did have has just maybe want need like about because when what i we you " +
             "probably going really",
     )
-
-    /** From "zero" to "ninetynine". */
-    private val NUMBERS = buildMap {
-        val small = (
-            "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen " +
-                "seventeen eighteen nineteen"
-            ).split(' ')
-        small.forEachIndexed { number, word -> put(word, "$number") }
-        "twenty thirty forty fifty sixty seventy eighty ninety".split(' ').forEachIndexed { index, word ->
-            put(word, "${index + 2}0")
-            for (digit in 1..9) put(word + small[digit], "${index + 2}$digit")
-        }
-    }
 
     /** Words that Parakeet cannot tell apart. Their spelling alone is too different to see it. */
     private val HOMOPHONES = listOf(

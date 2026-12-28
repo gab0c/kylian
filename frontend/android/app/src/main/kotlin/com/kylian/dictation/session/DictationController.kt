@@ -11,6 +11,7 @@ import com.kylian.dictation.api.UnsupportedException
 import com.kylian.dictation.api.Writer
 import com.kylian.dictation.audio.AudioCapture
 import com.kylian.dictation.cleanup.LiveCleanup
+import com.kylian.dictation.cleanup.Surroundings
 import com.kylian.dictation.local.EngineException
 import com.kylian.dictation.local.ModelNotReadyException
 import com.kylian.dictation.audio.CaptureControl
@@ -73,6 +74,9 @@ class DictationController(
 
         /** Only for plain dictation that this phone transcribes. */
         var cleanup: LiveCleanup? = null
+
+        /** What was in the field before anything was typed. */
+        var surroundings: Surroundings? = null
 
         /** Can be from before the user was done. */
         var writing: Writing? = null
@@ -218,6 +222,8 @@ class DictationController(
         current.writerCheck = null
         stopWriting(current)
         stopCleanup(current)
+        fieldOf(current)?.takeBack()
+        current.surroundings = null
         current.aimAt(target)
         mutableState.value = DictationState.Transcribing(current.request.mode)
         current.job = scope.launch { transcribeAndDeliver(current) { send(current) } }
@@ -233,6 +239,10 @@ class DictationController(
     private fun endRecording(current: Session, control: CaptureControl) {
         current.control = control
         current.audio.markUserDone()
+        // A recording that was cut off can still turn out to belong on the clipboard.
+        val field = if (control == CaptureControl.FINISH) fieldOf(current) else null
+        current.surroundings = field?.surroundings
+        current.cleanup?.hurry(current.surroundings) { field?.type(it) }
         mutableState.value = DictationState.Transcribing(current.request.mode)
     }
 
@@ -405,7 +415,7 @@ class DictationController(
             fail(Failure.ComposeFailed, canRetry = true)
         } else {
             // Typed right away where it is certain, because the last sentence can take a moment.
-            val surroundings = fieldOf(current)?.surroundings
+            val surroundings = current.surroundings ?: fieldOf(current)?.surroundings
             val text = current.cleanup?.finish(result.finalText, surroundings) { fieldOf(current)?.type(it) }
             deliver(current, result, text?.let(::Composition))
         }
@@ -526,8 +536,11 @@ class DictationController(
     /** An attempt that was cancelled or replaced must not speak for the one that followed it. */
     private suspend fun fail(failure: Failure, canRetry: Boolean) {
         currentCoroutineContext().ensureActive()
-        session?.let(::stopWriting)
-        session?.let(::stopCleanup)
+        session?.let {
+            stopWriting(it)
+            stopCleanup(it)
+            fieldOf(it)?.takeBack()
+        }
         if (!canRetry) session = null
         mutableState.value = DictationState.Failed(failure, canRetry)
     }

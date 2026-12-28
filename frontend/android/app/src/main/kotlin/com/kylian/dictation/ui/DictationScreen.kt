@@ -438,11 +438,7 @@ private fun ComposeRows(app: KylianApp, status: ServerStatus, serverUrl: String?
 private fun CleanupRows(app: KylianApp, settings: KylianSettings) {
     val tone = settings.tone
     val installed = WriterModel.id in app.writerManager.installedIds.collectAsState().value
-    val detail = when {
-        !app.canRunWriter -> R.string.clean_up_detail_basic
-        installed -> R.string.clean_up_detail
-        else -> R.string.clean_up_detail_download
-    }
+    val detail = if (installed || !app.canRunWriter) R.string.clean_up_detail else R.string.clean_up_detail_download
     ListItem(
         headlineContent = { Text(stringResource(R.string.clean_up)) },
         supportingContent = { Text(stringResource(detail)) },

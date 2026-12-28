@@ -86,12 +86,12 @@ class EditsTest {
     @Test
     fun knowsWhereToExpectAChange() {
         for (text in listOf(
-            "Let's meet at 2, no, 3.", "The hotel is? The hotel is full.", "It's on the, on my desk.",
-            "If you could just, can you check?", "Send it, uh, today.",
+            "It takes 20 minutes, no, I think it's 30.", "The hotel is? The hotel is full.", "It's on the, on my desk.",
+            "If you could just, can you check?",
         )) assertTrue(text, Edits.areLikely(text))
         for (text in listOf(
             "I was thinking we could get dinner, but only if you're not too tired.", "What is this for?",
-            "We need eggs, milk, and bread.", "The package arrived this morning. I put it in your office.",
+            "We need eggs, milk, and bread.", "That's a really, really good idea.", "The package arrived this morning. I put it in your office.",
         )) assertFalse(text, Edits.areLikely(text))
     }
 

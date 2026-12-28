@@ -54,5 +54,7 @@ internal class Token(val text: String) {
     }
 }
 
+internal fun List<Token>.phrase(range: IntRange) = slice(range).joinToString(" ", transform = Token::word)
+
 /** Whether [index] is the first word of a sentence. */
 internal fun List<Token>.startsSentence(index: Int) = index == 0 || this[index - 1].endsSentence

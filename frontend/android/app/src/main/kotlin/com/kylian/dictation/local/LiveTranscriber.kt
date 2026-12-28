@@ -49,6 +49,15 @@ object LiveTranscriber {
     private const val MAX_WAIT_SLICES = 45
 
     /**
+     * No pass has more new speech than 20 seconds. The time for a pass grows faster than its length: 10
+     * seconds take 2 on a Pixel 7 Pro, but 165 seconds take 92.
+     */
+    private const val MAX_PASS_SLICES = 20 * 50
+
+    /** Without a clear difference between speech and background, everything counts as speech, in parts of this length. */
+    private const val NOISY_SLICES = 10 * 50
+
+    /**
      * How far a pass reaches back into earlier text at first, and with each retry. Reaching back further
      * than this would keep the user waiting for seconds.
      */
@@ -318,6 +327,13 @@ object LiveTranscriber {
             return if (t != null) speechFrom(sample, t) != null else sampleCount > sample
         }
 
+        /** What a pass should cover next: the first and last slice of the speech that no pass has heard. */
+        private fun unheardPart(): Pair<Int, Int>? {
+            if (threshold != null) return unheardSpeech(heard)
+            val first = heard / SLICE
+            return if (levelCount - first >= NOISY_SLICES) first to levelCount - 1 else null
+        }
+
         fun unheardSpeech(sample: Int): Pair<Int, Int>? {
             val t = threshold ?: return null
             return speechFrom(sample, t)
@@ -340,7 +356,7 @@ object LiveTranscriber {
         }
 
         private fun newSpeechPass(): Pass? {
-            val (first, last) = unheardSpeech(heard) ?: return null
+            val (first, last) = unheardPart() ?: return null
             val paused = (levelCount - 1 - last) >= EARLY_SLICES
             val overdue = (levelCount - first) >= MAX_WAIT_SLICES
             return when {
@@ -369,7 +385,7 @@ object LiveTranscriber {
 
         fun lastPass(): Pass? {
             extra?.takeIf { it.purpose == Purpose.Opening }?.let { return it }
-            if (tokens.isEmpty() && heard > 0 && !heardAllAgain) {
+            if (tokens.isEmpty() && heard > 0 && !heardAllAgain && levelCount <= MAX_PASS_SLICES) {
                 // There was sound, but the engine found no words in it. Another cut often brings them back,
                 // and otherwise the whole recording would be lost.
                 heardAllAgain = true
@@ -379,14 +395,18 @@ object LiveTranscriber {
             val speech = threshold?.let { speechFrom(heard, it, loudNeeded = 3) }
             if (heard > 0 && speech == null && threshold != null) return null
             if (speech != null) return buildPass(speech.first, speech.second, early = false, QUICK)
-            return if (sampleCount > heard) {
-                Pass(0, sampleCount, sampleCount, Purpose.NewSpeech(null))
-            } else {
-                null
+            return when {
+                sampleCount <= heard -> null
+                levelCount - heard / SLICE > MAX_PASS_SLICES -> buildPass(heard / SLICE, levelCount - 1, early = false, QUICK)
+                heard == 0 -> Pass(0, sampleCount, sampleCount, Purpose.NewSpeech(null))
+                else -> Pass(overlapStart(heard, QUICK), sampleCount, sampleCount, Purpose.NewSpeech(null))
             }
         }
 
-        private fun buildPass(first: Int, last: Int, early: Boolean, reach: Reach): Pass {
+        private fun buildPass(first: Int, lastSlice: Int, early: Boolean, reach: Reach): Pass {
+            val isLong = lastSlice - first > MAX_PASS_SLICES
+            // Cut where it is quiet, so that no word is cut in half.
+            val last = if (isLong) quietestSlice(first + MAX_PASS_SLICES * 3 / 4, first + MAX_PASS_SLICES) else lastSlice
             val end = min((last + 1 + MARGIN_SLICES) * SLICE, sampleCount)
             val fresh = max(0, first - MARGIN_SLICES) * SLICE
             val lone = heard == 0 && (last - first) < MAX_LONE_SLICES
@@ -443,6 +463,13 @@ object LiveTranscriber {
                 if (!tokens[index].isWordStart) continue
                 val gapStart = tokens[index - 1].endCs
                 val gapEnd = tokens[index].startCs
+                if (gapEnd < earliest) {
+                    // One long word can fill the whole search range. The pass then starts right before it:
+                    // starting over from the beginning takes most of a minute in a long dictation.
+                    bestGapStart = gapStart
+                    bestGapEnd = gapEnd
+                    continue
+                }
                 if (gapStart <= target && gapEnd >= earliest) {
                     val clippedStart = max(gapStart, earliest)
                     val len = gapEnd - clippedStart
@@ -453,7 +480,7 @@ object LiveTranscriber {
                     }
                 }
             }
-            return if (bestGapLen >= 0) {
+            return if (bestGapEnd >= 0) {
                 max(quietest(bestGapStart, bestGapEnd), start)
             } else {
                 start
@@ -494,6 +521,10 @@ object LiveTranscriber {
             if (levelCount == 0) return 0
             val from = (toSample(gapStartCs) / SLICE).coerceIn(0, levelCount - 1)
             val to = (toSample(gapEndCs) / SLICE).coerceIn(from, levelCount - 1)
+            return quietestSlice(from, to) * SLICE
+        }
+
+        private fun quietestSlice(from: Int, to: Int): Int {
             var minIndex = from
             var minLevel = levels[from]
             for (i in (from + 1)..to) {
@@ -502,7 +533,7 @@ object LiveTranscriber {
                     minIndex = i
                 }
             }
-            return minIndex * SLICE
+            return minIndex
         }
 
         fun accept(pass: Pass, rawTokens: List<Token>) {

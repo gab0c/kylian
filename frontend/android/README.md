@@ -37,7 +37,7 @@ On this phone, Kylian cleans up what you dictate before it types it:
 | Let's meet at 2, no, 3. | Let's meet at 3. |
 | I live on Maple Street. Sorry, Maple Avenue. | I live on Maple Avenue. |
 
-Fillers and repeats need nothing extra. Spoken corrections, better punctuation and misheard words need the model that [AI Compose](#ai-compose-optional) downloads. Turn all of it off with **Clean up dictation**.
+Fillers, repeats and clear corrections like these need nothing extra. The model that [AI Compose](#ai-compose-optional) downloads also handles corrections that are said in other ways, and improves punctuation and misheard words. Turn all of it off with **Clean up dictation**.
 
 **Tone** sets how it is written down. It never changes your words:
 
@@ -80,10 +80,10 @@ Switch the mode selector at the top of Kylian to **Your computer** to dictate th
 
 ## How it behaves
 
-- **Live streaming transcription.** Audio is captured in 40 ms slices and transcribed while you speak. On-device Parakeet pre-warms as the voice panel opens and transcribes about once a second, so the panel shows your words phrase by phrase and little is left to do when you tap the check mark. The last words on the panel can still change; nothing is typed into the app before you tap the check mark. In computer mode, audio streams over chunked HTTP.
+- **Live streaming transcription.** Audio is captured in 40 ms slices and transcribed while you speak. On-device Parakeet pre-warms as the voice panel opens and transcribes about once a second, so the panel shows your words phrase by phrase and little is left to do when you tap the check mark. No pass covers more than about 25 seconds, however long you talk. The last words on the panel can still change; nothing is typed into the app before you tap the check mark. In computer mode, audio streams over chunked HTTP.
 - **Cleanup never makes things up.** The model only proposes changes. Each one is used only if there is a visible reason for it, such as a filler, a repeat, a spoken correction or a word that sounds the same. Otherwise your own words stay, so a question you dictate is typed and not answered. History keeps both versions.
-- **Cleanup runs while you talk**, sentence by sentence. When you tap the check mark, Kylian only waits for it if your last words sound like they need a change, such as "at 2, no, 3". On a Pixel 6 Pro that takes up to 1.5 seconds, and it never takes more than four: whatever is not finished by then is typed with only the fillers removed.
-- **Plain dictation never waits for the model to load.** That takes about four seconds, and happens when you have not dictated for 15 minutes. If you are done sooner, only fillers and repeats are removed. The same goes for a model that crashed.
+- **Cleanup runs while you talk**, sentence by sentence, so a dictation of five minutes is ready about as fast as a short one. When you tap the check mark, Kylian types what is certain right away. For the rest, it only waits for the model if your last words sound like a correction that its rules can't settle. That never takes more than four seconds: whatever is not finished by then is typed the way the rules left it.
+- **Plain dictation never waits for the model to load.** That takes about four seconds, and happens when you have not dictated for 15 minutes. If you are done sooner, only the rules are used. The same goes for a model that crashed.
 - **Cleanup takes power.** With the model, a dictation costs the processor about three quarters more. In Battery Saver, Kylian only uses the model where something sounds like it needs a change, and not on your last sentence before you are done.
 - **Downloads.** A model download continues when you leave the app, and picks up where it stopped if it is interrupted.
 - **Memory hygiene.** The loaded on-device model uses ~466 MB of native RAM during live dictation and is unloaded automatically after 5 minutes of inactivity or when Android requests a memory trim.
