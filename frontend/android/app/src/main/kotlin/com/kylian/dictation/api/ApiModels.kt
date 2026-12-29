@@ -7,18 +7,6 @@ enum class DictationMode(val wire: String) {
     AI_COMPOSE("ai_compose"),
 }
 
-/** Whether the user is silent after the words so far. */
-enum class Pause {
-    /** They are talking, or they said something that is not in the text yet. */
-    NONE,
-
-    /** Often only a moment to think. */
-    SHORT,
-
-    /** Long enough that they may be done. */
-    LONG,
-}
-
 enum class DeliveryOutcome(val wire: String) {
     INSERTED("inserted"),
     COPIED_TO_CLIPBOARD("copied_to_clipboard"),

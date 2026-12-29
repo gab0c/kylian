@@ -7,7 +7,6 @@ import com.kylian.dictation.api.DictationMode
 import com.kylian.dictation.api.DictationRequest
 import com.kylian.dictation.api.DictationResult
 import com.kylian.dictation.api.Health
-import com.kylian.dictation.api.Pause
 import com.kylian.dictation.api.UnreachableException
 import com.kylian.dictation.api.UnsupportedException
 import com.kylian.dictation.api.Writer
@@ -69,11 +68,11 @@ class DictationControllerTest {
         override suspend fun health() = Health(emptyMap())
         /** Set to answer as soon as the user is done, without the rest of the recording. */
         var answersEarly = false
-        var showPreview: (text: String, pause: Pause) -> Unit = { _, _ -> }
+        var showPreview: (text: String, paused: Boolean) -> Unit = { _, _ -> }
 
         override suspend fun dictate(
             audio: PcmBuffer,
-            onPreview: (text: String, pause: Pause) -> Unit,
+            onPreview: (text: String, paused: Boolean) -> Unit,
             request: () -> DictationRequest,
         ): DictationResult {
             attempts++
@@ -232,7 +231,7 @@ class DictationControllerTest {
         phone.answers += { result("Let's go on Saturday. Actually, Sunday works better.") }
         f.listen()
         untilLive(f)
-        phone.showPreview("Let's go on Saturday. Actually, Sunday works better.", Pause.LONG)
+        phone.showPreview("Let's go on Saturday. Actually, Sunday works better.", true)
         runCurrent()
         assertEquals("Done in the pause", 1, cleaner.passages.size)
         assertEquals("", f.target.typed)
@@ -266,7 +265,7 @@ class DictationControllerTest {
         phone.answers += { result(text) }
         f.listen()
         untilLive(f)
-        phone.showPreview(text, Pause.NONE)
+        phone.showPreview(text, false)
         runCurrent()
         f.controller.finish()
         assertEquals(start, f.target.typed)
@@ -297,7 +296,7 @@ class DictationControllerTest {
         f.writer.answer = { "Hey Sam, I'm running late." }
         f.listen()
         untilLive(f)
-        phone.showPreview(SPOKEN, Pause.LONG)
+        phone.showPreview(SPOKEN, true)
         runCurrent()
         f.controller.changeMode(DictationMode.AI_COMPOSE)
         runCurrent()
@@ -343,7 +342,7 @@ class DictationControllerTest {
         f.backend.answers += { result("Hello there.") }
         f.listen()
         untilLive(f)
-        f.backend.showPreview("Hello", Pause.LONG)
+        f.backend.showPreview("Hello", true)
         assertEquals("Hello", f.controller.preview.value)
         f.controller.finish()
         assertEquals("Hello", f.controller.preview.value)
@@ -354,10 +353,10 @@ class DictationControllerTest {
         f.listen()
         untilLive(f)
         val cancelled = f.backend.showPreview
-        cancelled("Never mind", Pause.NONE)
+        cancelled("Never mind", false)
         f.controller.cancel()
         assertEquals("", f.controller.preview.value)
-        cancelled("Too late", Pause.LONG)
+        cancelled("Too late", true)
         assertEquals("", f.controller.preview.value)
     }
 
@@ -723,15 +722,15 @@ class DictationControllerTest {
     fun writesInAPauseSoTheTextIsThereWhenTheUserIsDone() = dictationTest { f ->
         f.writer.answer = { "Hey Sam!" }
         val phone = composeAhead(f)
-        phone.showPreview(SPOKEN, Pause.SHORT)
+        phone.showPreview(SPOKEN, true)
         runCurrent()
-        assertEquals("A short pause is enough", listOf(SPOKEN), f.writer.requests)
+        assertEquals(listOf(SPOKEN), f.writer.requests)
         f.writer.showText("Hey Sam!")
         assertEquals(DictationState.Listening(DictationMode.AI_COMPOSE, live = true), f.state)
         assertEquals("Nothing is typed before the user is done", "", f.target.typed)
 
         // Parakeet can change its mind about a comma.
-        phone.showPreview(SPOKEN.replace(".", ","), Pause.LONG)
+        phone.showPreview(SPOKEN.replace(".", ","), true)
         f.controller.finish()
         eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
         assertEquals(listOf("Hey Sam!"), f.target.inserted)
@@ -743,9 +742,9 @@ class DictationControllerTest {
     fun startsOverWhenThereWasMoreToCome() = dictationTest { f ->
         f.writer.answer = { awaitCancellation() }
         val phone = composeAhead(f)
-        phone.showPreview("Tell Sam", Pause.SHORT)
+        phone.showPreview("Tell Sam", true)
         runCurrent()
-        phone.showPreview("Tell Sam I'm", Pause.NONE)
+        phone.showPreview("Tell Sam I'm", false)
         eventually("the first attempt stops") { f.writer.cancelled == 1 }
         assertEquals(listOf("Tell Sam"), f.writer.requests)
         f.writer.answer = { "Written." }
@@ -759,7 +758,7 @@ class DictationControllerTest {
     fun aComputerNeverGetsAnUnfinishedRequest() = dictationTest { f ->
         val phone = composeAhead(f)
         f.writer.writesAhead = false
-        phone.showPreview(SPOKEN, Pause.LONG)
+        phone.showPreview(SPOKEN, true)
         runCurrent()
         assertTrue(f.writer.requests.isEmpty())
         f.controller.cancel()
@@ -772,7 +771,7 @@ class DictationControllerTest {
         val phone = f.usePhone()
         f.listen()
         untilLive(f)
-        phone.showPreview(SPOKEN, Pause.LONG)
+        phone.showPreview(SPOKEN, true)
         runCurrent()
         assertTrue(f.writer.requests.isEmpty())
         f.controller.changeMode(DictationMode.AI_COMPOSE)
@@ -789,7 +788,7 @@ class DictationControllerTest {
     fun triesOnceMoreWhenWritingAheadFailed() = dictationTest { f ->
         f.writer.answer = { throw ApiException("compose_failed", "The model stopped") }
         val phone = composeAhead(f)
-        phone.showPreview(SPOKEN, Pause.LONG)
+        phone.showPreview(SPOKEN, true)
         runCurrent()
         f.writer.answer = { "Written." }
         f.controller.finish()

@@ -1,6 +1,5 @@
 package com.kylian.dictation.local
 
-import com.kylian.dictation.api.Pause
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -150,15 +149,15 @@ class LiveTranscriberTest {
         channel: Channel<ShortArray>,
         userDone: CompletableDeferred<Int> = CompletableDeferred(),
         onText: (String) -> Unit = {},
-        onPause: (String, Pause) -> Unit = { _, _ -> },
+        onPause: (String) -> Unit = {},
     ) = async {
         LiveTranscriber.transcribe(
             decoder,
             channel,
             userDone,
-            onText = { text, pause ->
+            onText = { text, paused ->
                 onText(text)
-                if (pause != Pause.NONE) onPause(text, pause)
+                if (paused) onPause(text)
             },
         ) { testScheduler.currentTime * 1_000_000 }
     }
@@ -274,30 +273,13 @@ class LiveTranscriberTest {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         val shown = mutableListOf<String>()
         val pauses = mutableListOf<String>()
-        val job = transcribing(SlowToneDecoder(), channel, onText = shown::add, onPause = { text, _ -> pauses += text })
+        val job = transcribing(SlowToneDecoder(), channel, onText = shown::add, onPause = pauses::add)
         val talking = (1..8).flatMap { listOf(tone(300, (it * 1_000).toShort()), silence(60)) }.toTypedArray()
         speak(channel, concat(silence(400), *talking, silence(1_000))).join()
         assertTrue("There was text while the user was talking: $shown", shown.size > pauses.size)
         assertEquals(setOf("w1000 w2000 w3000 w4000 w5000 w6000 w7000 w8000."), pauses.toSet())
         channel.close()
         job.await()
-    }
-
-    @Test
-    fun saysOnceThatAPauseIsLong() = runTest {
-        val channel = Channel<ShortArray>(Channel.UNLIMITED)
-        val pauses = mutableListOf<Triple<String, Pause, Long>>()
-        val job = transcribing(SlowToneDecoder(), channel, onPause = { text, pause -> pauses += Triple(text, pause, testScheduler.currentTime) })
-        // The user goes on after 700 ms, and then not any more.
-        speak(channel, concat(silence(400), tone(300, 1_000), silence(700), tone(300, 2_000))).join()
-        assertEquals(setOf("w1000." to Pause.SHORT), pauses.map { it.first to it.second }.toSet())
-        val stopped = testScheduler.currentTime
-        speak(channel, silence(3_000)).join()
-        val (long, short) = pauses.filter { it.first == "w1000 w2000." }.partition { it.second == Pause.LONG }
-        assertTrue("It is short at first: $pauses", short.isNotEmpty())
-        assertTrue("$pauses", long.single().third - stopped in 800..900)
-        channel.close()
-        assertEquals("w1000 w2000.", job.await())
     }
 
     @Test

@@ -6,7 +6,6 @@ import com.kylian.dictation.api.DictationBackend
 import com.kylian.dictation.api.DictationMode
 import com.kylian.dictation.api.DictationRequest
 import com.kylian.dictation.api.DictationResult
-import com.kylian.dictation.api.Pause
 import com.kylian.dictation.api.UnreachableException
 import com.kylian.dictation.api.UnsupportedException
 import com.kylian.dictation.api.Writer
@@ -83,8 +82,8 @@ class DictationController(
         /** Can be from before the user was done. */
         var writing: Writing? = null
 
-        /** Since the latest preview. */
-        var pause = Pause.NONE
+        /** Nothing was said since the latest preview. */
+        var paused = false
         val spokenWordsWanted = CompletableDeferred<Unit>()
 
         /** Where the text will go. */
@@ -284,10 +283,10 @@ class DictationController(
 
     private suspend fun send(current: Session) = current.backend.dictate(
         current.audio,
-        onPreview = { text, pause ->
+        onPreview = { text, paused ->
             if (session === current) {
                 mutablePreview.value = text
-                current.pause = pause
+                current.paused = paused
                 workAhead(current, text)
             }
         },
@@ -296,7 +295,7 @@ class DictationController(
     /** Nobody sees any of it before they are done. */
     private fun workAhead(current: Session, spoken: String) {
         writeAhead(current, spoken)
-        current.cleanup?.heard(spoken, current.pause)
+        current.cleanup?.heard(spoken, current.paused)
     }
 
     /**
@@ -305,7 +304,7 @@ class DictationController(
      */
     private fun writeAhead(current: Session, spoken: String) {
         if (current.writing?.let { TextJoiner.sameWords(it.spoken, spoken) } == false) stopWriting(current)
-        val wanted = current.pause != Pause.NONE && current.request.mode == DictationMode.AI_COMPOSE && current.backend.onThisPhone
+        val wanted = current.paused && current.request.mode == DictationMode.AI_COMPOSE && current.backend.onThisPhone
         if (wanted && current.writing == null && current.writer.writesAhead) startWriting(current, spoken)
     }
 

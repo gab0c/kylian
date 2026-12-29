@@ -41,11 +41,11 @@ interface DictationBackend {
      * Uploads [audio] while it is still being recorded, then returns the transcript. [request] is
      * read once the buffer is closed, so the user can change the mode while speaking. [onPreview]
      * gets the text so far, from backends that have it before the recording ends, and whether the user
-     * has paused after exactly these words. It gets the same text again when a short pause becomes a long one.
+     * has paused after exactly these words.
      */
     suspend fun dictate(
         audio: PcmBuffer,
-        onPreview: (text: String, pause: Pause) -> Unit = { _, _ -> },
+        onPreview: (text: String, paused: Boolean) -> Unit = { _, _ -> },
         request: () -> DictationRequest,
     ): DictationResult
 
@@ -167,7 +167,7 @@ class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularySt
 
     override suspend fun dictate(
         audio: PcmBuffer,
-        onPreview: (text: String, pause: Pause) -> Unit,
+        onPreview: (text: String, paused: Boolean) -> Unit,
         request: () -> DictationRequest,
     ): DictationResult {
         val boundary = "kylian-${UUID.randomUUID()}"

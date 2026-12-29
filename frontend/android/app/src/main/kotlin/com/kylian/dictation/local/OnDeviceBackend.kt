@@ -6,7 +6,6 @@ import com.kylian.dictation.api.DictationBackend
 import com.kylian.dictation.api.DictationRequest
 import com.kylian.dictation.api.DictationResult
 import com.kylian.dictation.api.Health
-import com.kylian.dictation.api.Pause
 import com.kylian.dictation.audio.AudioFormat
 import com.kylian.dictation.audio.PcmBuffer
 import kotlinx.coroutines.CoroutineDispatcher
@@ -50,7 +49,7 @@ class OnDeviceBackend(
 
     override suspend fun dictate(
         audio: PcmBuffer,
-        onPreview: (text: String, pause: Pause) -> Unit,
+        onPreview: (text: String, paused: Boolean) -> Unit,
         request: () -> DictationRequest,
     ): DictationResult {
         if (!isCpuSupported()) {
@@ -65,8 +64,8 @@ class OnDeviceBackend(
             emptyList()
         }
         val rawText = try {
-            transcribeStreaming(audio) { text, pause ->
-                onPreview(VocabularyCorrector.apply(text, terms), pause)
+            transcribeStreaming(audio) { text, paused ->
+                onPreview(VocabularyCorrector.apply(text, terms), paused)
             }
         } catch (_: NoSpeechException) {
             throw ApiException("no_speech_detected", "No speech detected")
@@ -97,7 +96,7 @@ class OnDeviceBackend(
 
     private suspend fun transcribeStreaming(
         audio: PcmBuffer,
-        onText: (text: String, pause: Pause) -> Unit,
+        onText: (text: String, paused: Boolean) -> Unit,
     ): String = coroutineScope {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         val reader = launch(ioDispatcher) {
