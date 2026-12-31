@@ -77,6 +77,9 @@ object LiveTranscriber {
      */
     private val QUICK = Reach(intArrayOf(80, 200, 400), gapSearchCs = 40)
 
+    /** Nobody can say so many words at the same moment. */
+    private const val WORDS_AT_ONCE = 3
+
     private const val EDGE_CS = 120
     private const val TIME_TOLERANCE_CS = 40
     private const val LONG_WORD = 4
@@ -151,7 +154,7 @@ object LiveTranscriber {
 
         fun look(samples: ShortArray) = async {
             try {
-                decoder.decode(samples)
+                decoder.decode(samples).withoutInvented()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
@@ -164,7 +167,7 @@ object LiveTranscriber {
             val slice = dictation.copySamples(pass.start, pass.endExclusive)
             val deferred = async {
                 try {
-                    decoder.decode(slice)
+                    decoder.decode(slice).withoutInvented()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
@@ -691,6 +694,16 @@ object LiveTranscriber {
         fun text(): String = buildString {
             for (token in tokens) append(token.text)
         }.trim()
+    }
+
+    /**
+     * At the end of a pass, the engine now and then loses its way and writes a sentence that nobody said, such
+     * as "and the other thing". All of its words are at the same moment, which is how it can be told apart.
+     */
+    private fun List<Token>.withoutInvented(): List<Token> {
+        val moment = filter { it.isWordStart && it.text.any(Char::isLetterOrDigit) }.groupingBy(Token::startCs).eachCount()
+            .filterValues { it >= WORDS_AT_ONCE }.keys.minOrNull() ?: return this
+        return takeWhile { it.startCs < moment }.dropLastWhile { it.text.trim() == "," }
     }
 
     private data class Word(

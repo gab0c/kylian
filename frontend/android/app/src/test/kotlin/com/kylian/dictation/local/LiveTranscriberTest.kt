@@ -467,6 +467,41 @@ class LiveTranscriberTest {
     }
 
     @Test
+    fun wordsThatAreAllSaidAtOnceWereNeverSaid() = runTest {
+        val slow = SlowToneDecoder()
+        val decoder = object : SpeechDecoder by slow {
+            override suspend fun decode(samples: ShortArray): List<Token> {
+                val tokens = slow.decode(samples)
+                val end = samples.size * 100 / LiveTranscriber.SAMPLE_RATE
+                val invented = listOf(",", " and", " the", " other", " thing", ".").map { Token(it, end, end, 0.1f) }
+                return tokens.filter { it.text != "." } + invented
+            }
+        }
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val shown = mutableListOf<String>()
+        val job = transcribing(decoder, channel, onText = shown::add)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(100), tone(300, 3_000), silence(600))).join()
+        channel.close()
+        assertEquals("w2000 w3000", job.await())
+        assertTrue("$shown", shown.none { "thing" in it })
+    }
+
+    @Test
+    fun twoWordsAtTheSameMomentStay() = runTest {
+        // "Me dijo que va a arreglar": the engine often gives "va" and "a" the same time.
+        val slow = SlowToneDecoder()
+        val decoder = object : SpeechDecoder by slow {
+            override suspend fun decode(samples: ShortArray): List<Token> =
+                slow.decode(samples).flatMap { if (it.isWordStart) listOf(it.copy(text = " va"), it.copy(text = " a")) else listOf(it) }
+        }
+        val channel = Channel<ShortArray>(Channel.UNLIMITED)
+        val job = transcribing(decoder, channel)
+        speak(channel, concat(silence(400), tone(300, 2_000), silence(600))).join()
+        channel.close()
+        assertEquals("va a.", job.await())
+    }
+
+    @Test
     fun aVeryShortLastWordIsHeard() = runTest {
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         val job = transcribing(SlowToneDecoder(), channel)
